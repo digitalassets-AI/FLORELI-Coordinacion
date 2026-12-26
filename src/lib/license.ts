@@ -69,6 +69,39 @@ export async function activateWithCode(rawCode: string): Promise<{ customer: str
 
 export type LicenseState = 'valid' | 'invalid' | 'none';
 
+export async function saveLicenseWorkspaceToCloud(workspace: Record<string, unknown>): Promise<void> {
+  const code = getStoredCode();
+  if (!code) return;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+  const { error } = await supabase.rpc('save_license_workspace', {
+    p_code: code,
+    p_device_id: getDeviceId(),
+    p_workspace: workspace,
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function loadLicenseWorkspaceFromCloud(): Promise<{
+  found: boolean;
+  workspace?: Record<string, unknown>;
+  updatedAt?: string;
+}> {
+  const code = getStoredCode();
+  if (!code) return { found: false };
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return { found: false };
+  const { data, error } = await supabase.rpc('load_license_workspace', {
+    p_code: code,
+    p_device_id: getDeviceId(),
+  });
+  if (error || !data) return { found: false };
+  const res = data as { found?: boolean; workspace?: Record<string, unknown>; updated_at?: string };
+  return {
+    found: Boolean(res.found && res.workspace),
+    workspace: res.workspace,
+    updatedAt: res.updated_at,
+  };
+}
+
 /** Verifica la licencia guardada. Sin internet, tolera hasta 7 días desde la última verificación. */
 export async function checkStoredLicense(): Promise<LicenseState> {
   const code = getStoredCode();

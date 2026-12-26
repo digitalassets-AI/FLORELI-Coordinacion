@@ -6,6 +6,7 @@ export const metadata: Metadata = {
   title: 'Floreli Coordinación — Coordinación, Recepción, Liquidación por Medida y Despacho Floral',
   description:
     'Sistema Integral de Coordinación, Recepción, Liquidación por Medida (60/65/70cm) y Despacho Floral en Tiempo Real (Tauri v2 + Next.js + Supabase)',
+  manifest: '/manifest.json',
 };
 
 export default function RootLayout({

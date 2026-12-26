@@ -21,6 +21,12 @@ export default function LicenseGate({ children }: { children: React.ReactNode })
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
+    if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => undefined);
+    }
+  }, []);
+
+  useEffect(() => {
     if (!LICENSE_REQUIRED || exempt) {
       setState('ok');
       return;

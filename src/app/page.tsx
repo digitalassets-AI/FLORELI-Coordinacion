@@ -42,7 +42,13 @@ import {
 } from '../lib/supabase/client';
 import { subscribeToFlorCoordRealtime } from '../lib/supabase/realtime';
 import { formatBytes, uploadCompanyBackup } from '../lib/backup';
-import { clearStoredLicense, getStoredCode, getStoredCustomer } from '../lib/license';
+import {
+  clearStoredLicense,
+  getStoredCode,
+  getStoredCustomer,
+  loadLicenseWorkspaceFromCloud,
+  saveLicenseWorkspaceToCloud,
+} from '../lib/license';
 import {
   fetchTelegramInbox,
   sendTelegramMessage,
@@ -397,8 +403,38 @@ export default function FlorCoordDesktopApp() {
         }
       }
 
-      // 2. Si hay conexión a internet y es una finca autenticada, sincronizar con Supabase Cloud
+      // 1B. Si tiene código de licencia y hay internet, recuperar datos de esa licencia desde la nube
       const onlineNow = typeof navigator !== 'undefined' ? navigator.onLine : true;
+      if (onlineNow && getStoredCode() && isSupabaseConfigured) {
+        try {
+          const cloudLic = await loadLicenseWorkspaceFromCloud();
+          if (cloudLic.found && cloudLic.workspace) {
+            const ws = cloudLic.workspace as Record<string, unknown>;
+            const cloudHasData =
+              (Array.isArray(ws.customers) && ws.customers.length > 0) ||
+              (Array.isArray(ws.suppliers) && ws.suppliers.length > 0) ||
+              (Array.isArray(ws.lots) && ws.lots.length > 0);
+            const localTime = idbRecord?.updatedAt ? new Date(idbRecord.updatedAt).getTime() : 0;
+            const cloudTime = cloudLic.updatedAt ? new Date(cloudLic.updatedAt).getTime() : 0;
+            if (!loadedLocal || (cloudHasData && cloudTime >= localTime)) {
+              if (ws.company) setCompany(ws.company as CompanyConfig);
+              if (Array.isArray(ws.customers)) setCustomers(ws.customers as CustomerRecord[]);
+              if (Array.isArray(ws.suppliers)) setSuppliers(ws.suppliers as SupplierRecord[]);
+              if (Array.isArray(ws.lots)) setLots(ws.lots as FlowerLotRecord[]);
+              if (Array.isArray(ws.verifications))
+                setVerifications(ws.verifications as PhysicalVerificationRecord[]);
+              if (Array.isArray(ws.specialPeriods))
+                setSpecialPeriods(ws.specialPeriods as SpecialPricePeriodRecord[]);
+              if (Array.isArray(ws.boxPresets)) setBoxPresets(ws.boxPresets as BoxTypePreset[]);
+              loadedLocal = true;
+            }
+          }
+        } catch {
+          // Si falla la nube, seguimos trabajando con los datos locales sin interrumpir
+        }
+      }
+
+      // 2. Si hay conexión a internet y es una finca autenticada, sincronizar con Supabase Cloud
       if (onlineNow && isRealAuth && isSupabaseConfigured && !hasPendingOfflineChanges) {
         await ensureAuthenticatedFincaProfile({ userId, email });
         const cloudData = await fetchFincaWorkspaceFromSupabase(userId);
@@ -655,6 +691,39 @@ export default function FlorCoordDesktopApp() {
     specialPeriods,
     boxPresets,
     pendingOfflineSync,
+  ]);
+
+  // Sincronización automática a la nube por código de licencia (al editar o al recuperar internet)
+  useEffect(() => {
+    if (!workspaceHydrated || !getStoredCode()) return;
+    const payload = {
+      company,
+      customers,
+      suppliers,
+      lots,
+      verifications,
+      specialPeriods,
+      boxPresets,
+    };
+    const pushNow = () => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      void saveLicenseWorkspaceToCloud(payload).catch(() => undefined);
+    };
+    const timer = setTimeout(pushNow, 2500);
+    window.addEventListener('online', pushNow);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('online', pushNow);
+    };
+  }, [
+    workspaceHydrated,
+    company,
+    customers,
+    suppliers,
+    lots,
+    verifications,
+    specialPeriods,
+    boxPresets,
   ]);
 
   const applyTelegramRef = React.useRef<((msg: TelegramMessageRow) => Promise<boolean>) | null>(null);

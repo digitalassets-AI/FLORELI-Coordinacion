@@ -1,0 +1,9 @@
+{
+  "name": "Floreli Coordinación",
+  "short_name": "Floreli",
+  "description": "Sistema de coordinación floral, recepción, liquidación y despacho — funciona con y sin internet.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#EEF2F6",
+  "theme_color": "#0F766E"
+}
