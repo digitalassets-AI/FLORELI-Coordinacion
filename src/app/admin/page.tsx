@@ -46,8 +46,29 @@ interface BackupRow {
   compressed_bytes: number;
   created_at: string;
 }
+interface TelegramLinkRow {
+  id: string;
+  license_id: string;
+  chat_id: number;
+  chat_title: string;
+  username: string;
+  is_active: boolean;
+  linked_at: string;
+}
+interface TelegramMsgRow {
+  id: string;
+  license_id: string;
+  chat_id: number;
+  direction: 'in' | 'out';
+  sender_name: string;
+  raw_text: string;
+  kind: string;
+  parsed_json: { summary?: string; items?: unknown[] } | null;
+  status: string;
+  created_at: string;
+}
 
-type Tab = 'resumen' | 'licencias' | 'descargas' | 'dispositivos' | 'respaldos' | 'config';
+type Tab = 'resumen' | 'licencias' | 'descargas' | 'dispositivos' | 'respaldos' | 'telegram' | 'config';
 
 const fmt = (d: string | null) => (d ? new Date(d).toLocaleString('es') : '—');
 const card = 'bg-white border border-slate-300 rounded-xl p-4';
@@ -65,6 +86,8 @@ export default function AdminPage() {
   const [devices, setDevices] = useState<Device[]>([]);
   const [downloads, setDownloads] = useState<Download[]>([]);
   const [backups, setBackups] = useState<BackupRow[]>([]);
+  const [tgLinks, setTgLinks] = useState<TelegramLinkRow[]>([]);
+  const [tgMsgs, setTgMsgs] = useState<TelegramMsgRow[]>([]);
   const [downloadUrl, setDownloadUrl] = useState('');
   const [msg, setMsg] = useState('');
   const [busyBackupId, setBusyBackupId] = useState<string | null>(null);
@@ -78,7 +101,7 @@ export default function AdminPage() {
   const [fDays, setFDays] = useState('');
 
   const loadAll = useCallback(async () => {
-    const [l, d, dl, bk, s] = await Promise.all([
+    const [l, d, dl, bk, tgl, tgm, s] = await Promise.all([
       supabase.from('licenses').select('*').order('created_at', { ascending: false }),
       supabase.from('license_devices').select('*').order('last_seen', { ascending: false }),
       supabase.from('download_log').select('*').order('downloaded_at', { ascending: false }).limit(500),
@@ -87,12 +110,16 @@ export default function AdminPage() {
         .select('id, license_id, device_id, company_name, note, original_bytes, compressed_bytes, created_at')
         .order('created_at', { ascending: false })
         .limit(500),
+      supabase.from('telegram_links').select('*').order('linked_at', { ascending: false }),
+      supabase.from('telegram_messages').select('*').order('created_at', { ascending: false }).limit(100),
       supabase.from('app_settings').select('value').eq('key', 'download_url').maybeSingle(),
     ]);
     setLicenses((l.data as License[]) ?? []);
     setDevices((d.data as Device[]) ?? []);
     setDownloads((dl.data as Download[]) ?? []);
     setBackups((bk.data as BackupRow[]) ?? []);
+    setTgLinks((tgl.data as TelegramLinkRow[]) ?? []);
+    setTgMsgs((tgm.data as TelegramMsgRow[]) ?? []);
     setDownloadUrl((s.data as { value: string } | null)?.value ?? '');
   }, []);
 
@@ -245,6 +272,7 @@ export default function AdminPage() {
     ['descargas', 'Descargas'],
     ['dispositivos', 'Quién lo usa'],
     ['respaldos', 'Respaldos'],
+    ['telegram', 'Telegram e IA'],
     ['config', 'Configuración'],
   ];
 
@@ -463,6 +491,66 @@ export default function AdminPage() {
                       </td>
                     </tr>
                   )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {tab === 'telegram' && (
+          <div className="space-y-4">
+            <div className={`${card} text-sm text-slate-700 space-y-2`}>
+              <h2 className="font-bold text-slate-900">Configuración del Bot de Telegram + Gemini</h2>
+              <p>
+                Los clientes vinculan su chat enviando <code>/vincular XXXX-XXXX-XXXX-XXXX</code> al bot.
+                Las claves privadas nunca se guardan en la web: van en <strong>Supabase Edge Functions</strong>.
+              </p>
+              <ol className="list-decimal list-inside space-y-1 text-xs">
+                <li>Ejecuta <code>supabase/migrations/004_telegram_ai.sql</code> en el Editor SQL.</li>
+                <li>Crea un bot con <strong>@BotFather</strong> y obtén su token; consigue tu clave de Gemini en <strong>Google AI Studio</strong>.</li>
+                <li>Configura los secretos: <code>supabase secrets set TELEGRAM_BOT_TOKEN=... GEMINI_API_KEY=...</code></li>
+                <li>Despliega: <code>supabase functions deploy telegram-webhook --no-verify-jwt</code> y <code>supabase functions deploy telegram-send --no-verify-jwt</code>.</li>
+                <li>Registra el webhook en Telegram apuntando a <code>https://yggbhjfxjrrwtvunxxei.supabase.co/functions/v1/telegram-webhook</code>.</li>
+              </ol>
+            </div>
+
+            <div className={`${card} overflow-x-auto`}>
+              <h3 className="font-bold text-sm mb-2">Chats vinculados ({tgLinks.length})</h3>
+              <table className="w-full text-sm">
+                <thead><tr className="text-left text-slate-600 border-b"><th className="py-2">Empresa</th><th>Código</th><th>Chat</th><th>Usuario</th><th>Vinculado</th></tr></thead>
+                <tbody>
+                  {tgLinks.map((t) => (
+                    <tr key={t.id} className="border-b">
+                      <td className="py-2">{byId[t.license_id]?.customer_name || '—'}</td>
+                      <td className="font-mono">{byId[t.license_id]?.code ?? '—'}</td>
+                      <td>{t.chat_title} <span className="text-xs text-slate-500">({t.chat_id})</span></td>
+                      <td className="text-slate-600">{t.username ? `@${t.username}` : '—'}</td>
+                      <td>{fmt(t.linked_at)}</td>
+                    </tr>
+                  ))}
+                  {tgLinks.length === 0 && <tr><td colSpan={5} className="py-3 text-slate-500">Ningún chat vinculado todavía.</td></tr>}
+                </tbody>
+              </table>
+            </div>
+
+            <div className={`${card} overflow-x-auto`}>
+              <h3 className="font-bold text-sm mb-2">Últimos mensajes procesados por Gemini ({tgMsgs.length})</h3>
+              <table className="w-full text-sm">
+                <thead><tr className="text-left text-slate-600 border-b"><th className="py-2">Fecha</th><th>Dir.</th><th>Tipo</th><th>Resumen IA</th><th>Estado</th></tr></thead>
+                <tbody>
+                  {tgMsgs.map((m) => (
+                    <tr key={m.id} className="border-b align-top">
+                      <td className="py-2 whitespace-nowrap">{fmt(m.created_at)}</td>
+                      <td>{m.direction === 'in' ? '⬅ Entrada' : '➡ Salida'}</td>
+                      <td className="text-xs font-semibold">{m.kind}</td>
+                      <td>
+                        <div>{m.parsed_json?.summary || m.raw_text.slice(0, 120)}</div>
+                        <div className="text-xs text-slate-500">{m.sender_name}</div>
+                      </td>
+                      <td className="text-xs">{m.status}</td>
+                    </tr>
+                  ))}
+                  {tgMsgs.length === 0 && <tr><td colSpan={5} className="py-3 text-slate-500">Sin mensajes todavía.</td></tr>}
                 </tbody>
               </table>
             </div>
