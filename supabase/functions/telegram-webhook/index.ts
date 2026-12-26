@@ -168,26 +168,48 @@ Solo devuelve el JSON, sin texto extra.${rawText ? `\nMensaje de texto:\n"""${ra
     parts.push({ inlineData: { mimeType: audio.mimeType, data: audio.b64 } });
   }
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${GEMINI_KEY}`;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      contents: [{ parts }],
-      generationConfig: {
-        responseMimeType: 'application/json',
-        temperature: 0.1,
-      },
-    }),
-  });
+  const modelsToTry = Array.from(
+    new Set([GEMINI_MODEL, 'gemini-2.5-flash', 'gemini-3.5-flash-lite'].filter(Boolean))
+  );
 
-  if (!res.ok) {
+  let data: Record<string, unknown> | null = null;
+  let lastError = '';
+
+  for (const model of modelsToTry) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${GEMINI_KEY}`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ parts }],
+        generationConfig: {
+          responseMimeType: 'application/json',
+          temperature: 0.1,
+        },
+      }),
+    });
+
+    if (res.ok) {
+      data = (await res.json()) as Record<string, unknown>;
+      break;
+    }
+
     const errText = await res.text();
-    throw new Error(`Gemini HTTP ${res.status}: ${errText.slice(0, 200)}`);
+    lastError = `${model} HTTP ${res.status}: ${errText.slice(0, 120)}`;
+    // Si es saturación temporal (503/429) o modelo no disponible (404), probar el siguiente modelo
+    if (res.status === 503 || res.status === 429 || res.status === 404) {
+      continue;
+    }
+    throw new Error(lastError);
   }
 
-  const data = await res.json();
-  const text = data?.candidates?.[0]?.content?.parts?.[0]?.text ?? '{}';
+  if (!data) {
+    throw new Error(lastError || 'Gemini ocupado temporalmente');
+  }
+
+  const candidates = (data as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> })
+    .candidates;
+  const text = candidates?.[0]?.content?.parts?.[0]?.text ?? '{}';
   const parsed = JSON.parse(text) as Partial<ParsedMessage>;
 
   const ownerKinds: MsgKind[] = [
