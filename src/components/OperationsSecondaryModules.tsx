@@ -2117,7 +2117,7 @@ export function AdminPanelModule({
             <p className="text-base text-slate-700">
               Proyecto Conectado:{' '}
               <code className="bg-slate-200 px-2 py-0.5 rounded font-semibold">
-                https://xbtnyccnrsghtbohcotu.supabase.co
+                https://yggbhjfxjrrwtvunxxei.supabase.co
               </code>{' '}
               | Estado Canal Realtime: <strong>{realtimeStatus}</strong>
             </p>
