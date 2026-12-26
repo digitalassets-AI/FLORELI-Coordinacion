@@ -1,0 +1,55 @@
+name: Compilar Instaladores (Windows y Mac)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  publish-tauri:
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-latest
+            args: ''
+          - platform: macos-latest
+            args: '--target aarch64-apple-darwin'
+          - platform: macos-15-intel
+            args: '--target x86_64-apple-darwin'
+
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Instalar Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin' || matrix.platform == 'macos-15-intel' && 'x86_64-apple-darwin' || '' }}
+
+      - name: Instalar dependencias npm
+        run: npm ci
+
+      - name: Compilar app Tauri y crear Release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NEXT_PUBLIC_REQUIRE_LICENSE: 'true'
+          NEXT_PUBLIC_SUPABASE_URL: 'https://yggbhjfxjrrwtvunxxei.supabase.co'
+          NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: 'sb_publishable__IskFVs8udoHl5cokg2krg_nHW5BtNv'
+        with:
+          tagName: v__VERSION__
+          releaseName: 'Floreli Coordinación v__VERSION__'
+          releaseBody: 'Instaladores oficiales de Floreli Coordinación para Windows (.exe / .msi) y macOS (.dmg).'
+          releaseDraft: true
+          prerelease: false
+          args: ${{ matrix.args }}
