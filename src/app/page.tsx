@@ -44,8 +44,10 @@ import { subscribeToFlorCoordRealtime } from '../lib/supabase/realtime';
 import { formatBytes, uploadCompanyBackup } from '../lib/backup';
 import { clearStoredLicense, getStoredCode, getStoredCustomer } from '../lib/license';
 import {
+  fetchTelegramInbox,
   sendTelegramMessage,
   syncCoordinationSnapshot,
+  updateTelegramMessageStatus,
   type TelegramLinkRow,
   type TelegramMessageRow,
 } from '../lib/telegram';
@@ -159,11 +161,17 @@ export default function FlorCoordDesktopApp() {
   const [operationDate, setOperationDate] = useState<string>(todayIsoDate);
   const [appRole, setAppRole] = useState<AppRole>('admin');
 
+  const getActiveLicenseUid = useCallback(() => {
+    const code = typeof window !== 'undefined' ? getStoredCode() : null;
+    return code ? `license_${code}` : DEMO_USER_ID;
+  }, []);
+
   // Autenticación por Finca (aislada por código de licencia si está activada)
   const [authUserId, setAuthUserId] = useState<string>(() => {
     const code = typeof window !== 'undefined' ? getStoredCode() : null;
     return code ? `license_${code}` : DEMO_USER_ID;
   });
+  const [workspaceHydrated, setWorkspaceHydrated] = useState<boolean>(false);
   const [operatorEmail, setOperatorEmail] = useState<string>('modo-prueba@floreli.ec');
   const [isAuthenticatedFinca, setIsAuthenticatedFinca] = useState<boolean>(false);
   const [showAuthModal, setShowAuthModal] = useState<boolean>(false);
@@ -416,6 +424,8 @@ export default function FlorCoordDesktopApp() {
           );
         }
       }
+
+      setWorkspaceHydrated(true);
     },
     []
   );
@@ -443,7 +453,9 @@ export default function FlorCoordDesktopApp() {
       }
 
       if (mounted) {
-        await loadWorkspaceForUser(DEMO_USER_ID, 'modo-prueba@floreli.ec', false);
+        const licUid = getActiveLicenseUid();
+        setAuthUserId(licUid);
+        await loadWorkspaceForUser(licUid, 'licencia@floreli.ec', false);
       }
     }
 
@@ -460,10 +472,11 @@ export default function FlorCoordDesktopApp() {
         setCloudConnected(true);
         void loadWorkspaceForUser(uid, mail, true);
       } else {
-        setAuthUserId(DEMO_USER_ID);
-        setOperatorEmail('modo-prueba@floreli.ec');
+        const licUid = getActiveLicenseUid();
+        setAuthUserId(licUid);
+        setOperatorEmail('licencia@floreli.ec');
         setIsAuthenticatedFinca(false);
-        void loadWorkspaceForUser(DEMO_USER_ID, 'modo-prueba@floreli.ec', false);
+        void loadWorkspaceForUser(licUid, 'licencia@floreli.ec', false);
       }
     });
 
@@ -595,7 +608,9 @@ export default function FlorCoordDesktopApp() {
   }, [engineResult, company.companyName, operationDate]);
 
   // Guardado automático en BD Sin Internet (IndexedDB + localStorage) aislado por Finca (user_id)
+  // IMPORTANTE: solo guarda DESPUÉS de hidratar para nunca sobrescribir los datos guardados con [].
   useEffect(() => {
+    if (!workspaceHydrated) return;
     const onlineNow = typeof navigator !== 'undefined' ? navigator.onLine : true;
     const isPending = !onlineNow || pendingOfflineSync;
 
@@ -630,6 +645,7 @@ export default function FlorCoordDesktopApp() {
       updatedAt: new Date().toISOString(),
     });
   }, [
+    workspaceHydrated,
     authUserId,
     company,
     customers,
@@ -640,6 +656,44 @@ export default function FlorCoordDesktopApp() {
     boxPresets,
     pendingOfflineSync,
   ]);
+
+  const applyTelegramRef = React.useRef<((msg: TelegramMessageRow) => Promise<boolean>) | null>(null);
+
+  // Sincronización automática de mensajes de Telegram en segundo plano (funciona en cualquier módulo 1..9)
+  useEffect(() => {
+    if (!workspaceHydrated || !getStoredCode()) return;
+    let active = true;
+    const poll = async () => {
+      if (!active || !applyTelegramRef.current) return;
+      try {
+        const latest = await fetchTelegramInbox(30);
+        const pending = latest.filter(
+          (m) =>
+            m.direction === 'in' &&
+            m.status === 'pending' &&
+            (m.kind === 'AGREGAR_CLIENTE' ||
+              m.kind === 'AGREGAR_PROVEEDOR' ||
+              ((m.kind === 'PEDIDO_CLIENTE' ||
+                m.kind === 'OFERTA_PROVEEDOR' ||
+                m.kind === 'RESPUESTA_SI' ||
+                m.kind === 'AGREGAR_EXTRA_PROVEEDOR') &&
+                (m.parsed_json?.items?.length ?? 0) > 0))
+        );
+        for (const msg of pending) {
+          await updateTelegramMessageStatus(msg.id, 'applied');
+          await applyTelegramRef.current(msg);
+        }
+      } catch {
+        // silencioso
+      }
+    };
+    void poll();
+    const id = setInterval(() => void poll(), 15000);
+    return () => {
+      active = false;
+      clearInterval(id);
+    };
+  }, [workspaceHydrated]);
 
   // Función para sincronizar cambios guardados sin internet e informes mensuales pendientes hacia Supabase Cloud
   const syncOfflineDataWhenOnline = useCallback(async () => {
@@ -3732,7 +3786,7 @@ export default function FlorCoordDesktopApp() {
               }
               notify('Configuración de tu finca guardada correctamente.', 'success');
             }}
-            onApplyTelegramMessage={async (msg: TelegramMessageRow) => {
+            onApplyTelegramMessage={(applyTelegramRef.current = async (msg: TelegramMessageRow) => {
               // Evitar duplicados por ID de mensaje (incluso si se pulsa o sincroniza 2 veces)
               const appliedKey = `florcoord_applied_tg_ids_${authUserId}`;
               const appliedIds: string[] = (() => {
@@ -3962,7 +4016,7 @@ export default function FlorCoordDesktopApp() {
                 return true;
               }
               return false;
-            }}
+            })}
             onSendCoordinationToSuppliers={async (links: TelegramLinkRow[]) => {
               const missingByColor = engineResult.colorBalances.filter((c) => c.balanceBunches < 0);
               const bySupplier = new Map<string, { name: string; lines: string[]; offeredColors: Set<string> }>();
