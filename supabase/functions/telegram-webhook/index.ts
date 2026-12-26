@@ -76,12 +76,32 @@ type MsgKind =
   | 'AGREGAR_EXTRA_PROVEEDOR'
   | 'OTRO';
 
+interface GeminiUsage {
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  estimatedCostUsd: number;
+}
+
+function estimateGeminiCostUsd(model: string, inputTokens: number, outputTokens: number): number {
+  const isLite = model.includes('lite');
+  const inPerMillion = isLite ? 0.1 : 0.3;
+  const outPerMillion = isLite ? 0.4 : 2.5;
+  return Number(
+    ((inputTokens / 1_000_000) * inPerMillion + (outputTokens / 1_000_000) * outPerMillion).toFixed(
+      6
+    )
+  );
+}
+
 interface ParsedMessage {
   kind: MsgKind;
   partyName: string;
   targetDate: string;
   transcript?: string;
   summary: string;
+  usage?: GeminiUsage;
   items: Array<{
     variety: string;
     color: string;
@@ -173,6 +193,7 @@ Solo devuelve el JSON, sin texto extra.${rawText ? `\nMensaje de texto:\n"""${ra
   );
 
   let data: Record<string, unknown> | null = null;
+  let usedModel = GEMINI_MODEL;
   let lastError = '';
 
   for (const model of modelsToTry) {
@@ -191,6 +212,7 @@ Solo devuelve el JSON, sin texto extra.${rawText ? `\nMensaje de texto:\n"""${ra
 
     if (res.ok) {
       data = (await res.json()) as Record<string, unknown>;
+      usedModel = model;
       break;
     }
 
@@ -209,6 +231,25 @@ Solo devuelve el JSON, sin texto extra.${rawText ? `\nMensaje de texto:\n"""${ra
 
   const candidates = (data as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> })
     .candidates;
+  const meta = (
+    data as {
+      usageMetadata?: {
+        promptTokenCount?: number;
+        candidatesTokenCount?: number;
+        totalTokenCount?: number;
+      };
+    }
+  ).usageMetadata;
+  const inputTokens = Number(meta?.promptTokenCount ?? 0);
+  const outputTokens = Number(meta?.candidatesTokenCount ?? 0);
+  const totalTokens = Number(meta?.totalTokenCount ?? inputTokens + outputTokens);
+  const usage: GeminiUsage = {
+    model: usedModel,
+    inputTokens,
+    outputTokens,
+    totalTokens,
+    estimatedCostUsd: estimateGeminiCostUsd(usedModel, inputTokens, outputTokens),
+  };
   const text = candidates?.[0]?.content?.parts?.[0]?.text ?? '{}';
   const parsed = JSON.parse(text) as Partial<ParsedMessage>;
 
@@ -238,6 +279,7 @@ Solo devuelve el JSON, sin texto extra.${rawText ? `\nMensaje de texto:\n"""${ra
     targetDate,
     transcript: parsed.transcript ? String(parsed.transcript).trim() : rawText,
     summary: String(parsed.summary || 'Mensaje recibido'),
+    usage,
     items: Array.isArray(parsed.items)
       ? parsed.items.map((it) => ({
           variety: String(it.variety ?? 'FLOR'),
@@ -430,6 +472,18 @@ Deno.serve(async (req) => {
         today,
         tomorrow,
       });
+
+      if (parsed.usage && licenseId) {
+        await supabase.from('ai_usage_log').insert({
+          license_id: licenseId,
+          model: parsed.usage.model,
+          had_audio: Boolean(audio),
+          input_tokens: parsed.usage.inputTokens,
+          output_tokens: parsed.usage.outputTokens,
+          total_tokens: parsed.usage.totalTokens,
+          estimated_cost_usd: parsed.usage.estimatedCostUsd,
+        });
+      }
 
       // Si el Jefe preguntó estado por nota de voz
       if (isOwner && parsed.transcript && isStatusQuery(parsed.transcript)) {

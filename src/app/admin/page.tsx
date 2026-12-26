@@ -78,8 +78,28 @@ interface LicenseRequestRow {
   license_id: string | null;
   created_at: string;
 }
+interface AiUsageRow {
+  id: string;
+  license_id: string;
+  model: string;
+  had_audio: boolean;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  estimated_cost_usd: number;
+  created_at: string;
+}
 
-type Tab = 'resumen' | 'solicitudes' | 'licencias' | 'descargas' | 'dispositivos' | 'respaldos' | 'telegram' | 'config';
+type Tab =
+  | 'resumen'
+  | 'solicitudes'
+  | 'licencias'
+  | 'descargas'
+  | 'dispositivos'
+  | 'respaldos'
+  | 'telegram'
+  | 'consumo'
+  | 'config';
 
 const fmt = (d: string | null) => (d ? new Date(d).toLocaleString('es') : '—');
 const card = 'bg-white border border-slate-300 rounded-xl p-4';
@@ -101,6 +121,7 @@ export default function AdminPage() {
   const [tgLinks, setTgLinks] = useState<TelegramLinkRow[]>([]);
   const [tgMsgs, setTgMsgs] = useState<TelegramMsgRow[]>([]);
   const [requests, setRequests] = useState<LicenseRequestRow[]>([]);
+  const [aiUsage, setAiUsage] = useState<AiUsageRow[]>([]);
   const [downloadUrlWin, setDownloadUrlWin] = useState('');
   const [downloadUrlMac, setDownloadUrlMac] = useState('');
   const [msg, setMsg] = useState('');
@@ -115,7 +136,7 @@ export default function AdminPage() {
   const [fDays, setFDays] = useState('');
 
   const loadAll = useCallback(async () => {
-    const [l, d, dl, bk, tgl, tgm, rq, s] = await Promise.all([
+    const [l, d, dl, bk, tgl, tgm, rq, ai, s] = await Promise.all([
       supabase.from('licenses').select('*').order('created_at', { ascending: false }),
       supabase.from('license_devices').select('*').order('last_seen', { ascending: false }),
       supabase.from('download_log').select('*').order('downloaded_at', { ascending: false }).limit(500),
@@ -127,6 +148,7 @@ export default function AdminPage() {
       supabase.from('telegram_links').select('*').order('linked_at', { ascending: false }),
       supabase.from('telegram_messages').select('*').order('created_at', { ascending: false }).limit(100),
       supabase.from('license_requests').select('*').order('created_at', { ascending: false }).limit(200),
+      supabase.from('ai_usage_log').select('*').order('created_at', { ascending: false }).limit(2000),
       supabase
         .from('app_settings')
         .select('key, value')
@@ -139,6 +161,7 @@ export default function AdminPage() {
     setTgLinks((tgl.data as TelegramLinkRow[]) ?? []);
     setTgMsgs((tgm.data as TelegramMsgRow[]) ?? []);
     setRequests((rq.data as LicenseRequestRow[]) ?? []);
+    setAiUsage((ai.data as AiUsageRow[]) ?? []);
     const settingsMap = Object.fromEntries(
       ((s.data as Array<{ key: string; value: string }> | null) ?? []).map((x) => [x.key, x.value])
     );
@@ -303,6 +326,48 @@ export default function AdminPage() {
   const activeDevices = devices.filter((d) => new Date(d.last_seen).getTime() > weekAgo);
   const totalCompressedBytes = backups.reduce((acc, b) => acc + (b.compressed_bytes || 0), 0);
   const totalOriginalBytes = backups.reduce((acc, b) => acc + (b.original_bytes || 0), 0);
+  const currentMonthPrefix = new Date().toISOString().slice(0, 7);
+  const monthUsage = aiUsage.filter((u) => u.created_at.startsWith(currentMonthPrefix));
+  const monthCostUsd = monthUsage.reduce((acc, u) => acc + Number(u.estimated_cost_usd || 0), 0);
+  const totalCostUsd = aiUsage.reduce((acc, u) => acc + Number(u.estimated_cost_usd || 0), 0);
+
+  const usageByLicense = Object.values(
+    aiUsage.reduce<
+      Record<
+        string,
+        {
+          licenseId: string;
+          callsMonth: number;
+          callsTotal: number;
+          audioCalls: number;
+          tokensTotal: number;
+          costMonthUsd: number;
+          costTotalUsd: number;
+        }
+      >
+    >((acc, u) => {
+      const cur = acc[u.license_id] ?? {
+        licenseId: u.license_id,
+        callsMonth: 0,
+        callsTotal: 0,
+        audioCalls: 0,
+        tokensTotal: 0,
+        costMonthUsd: 0,
+        costTotalUsd: 0,
+      };
+      const cost = Number(u.estimated_cost_usd || 0);
+      cur.callsTotal += 1;
+      if (u.had_audio) cur.audioCalls += 1;
+      cur.tokensTotal += Number(u.total_tokens || 0);
+      cur.costTotalUsd += cost;
+      if (u.created_at.startsWith(currentMonthPrefix)) {
+        cur.callsMonth += 1;
+        cur.costMonthUsd += cost;
+      }
+      acc[u.license_id] = cur;
+      return acc;
+    }, {})
+  ).sort((a, b) => b.costTotalUsd - a.costTotalUsd);
 
   if (phase === 'loading')
     return <div className="min-h-screen flex items-center justify-center text-slate-600">Cargando…</div>;
@@ -352,6 +417,7 @@ export default function AdminPage() {
     ['dispositivos', 'Quién lo usa'],
     ['respaldos', 'Respaldos'],
     ['telegram', 'Telegram e IA'],
+    ['consumo', 'Consumo IA'],
     ['config', 'Configuración'],
   ];
 
@@ -386,6 +452,7 @@ export default function AdminPage() {
               ['Descargas', downloads.length],
               ['Equipos activos (7 días)', activeDevices.length],
               ['Respaldos guardados', `${backups.length} (${formatBytes(totalCompressedBytes)})`],
+              ['Costo IA (este mes)', `$${monthCostUsd.toFixed(4)} USD (${monthUsage.length} calls)`],
             ].map(([t, n]) => (
               <div key={String(t)} className={card}>
                 <div className="text-3xl font-bold text-teal-700">{n}</div>
@@ -715,6 +782,94 @@ export default function AdminPage() {
                     </tr>
                   ))}
                   {tgMsgs.length === 0 && <tr><td colSpan={5} className="py-3 text-slate-500">Sin mensajes todavía.</td></tr>}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {tab === 'consumo' && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              {[
+                ['Llamadas este mes', monthUsage.length],
+                ['Costo estimado este mes', `$${monthCostUsd.toFixed(4)}`],
+                ['Llamadas totales', aiUsage.length],
+                ['Costo total acumulado', `$${totalCostUsd.toFixed(4)}`],
+              ].map(([t, n]) => (
+                <div key={String(t)} className={card}>
+                  <div className="text-2xl font-bold text-teal-700">{n}</div>
+                  <div className="text-xs text-slate-600">{t}</div>
+                </div>
+              ))}
+            </div>
+
+            <div className={`${card} overflow-x-auto`}>
+              <h3 className="font-bold text-sm mb-2">Consumo y costo estimado por empresa</h3>
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="text-left text-slate-600 border-b">
+                    <th className="py-2">Empresa</th>
+                    <th>Código</th>
+                    <th>Mes (llamadas)</th>
+                    <th>Total</th>
+                    <th>Audios</th>
+                    <th>Tokens</th>
+                    <th>Costo mes</th>
+                    <th>Costo total</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {usageByLicense.map((u) => (
+                    <tr key={u.licenseId} className="border-b">
+                      <td className="py-2 font-medium">{byId[u.licenseId]?.customer_name || '—'}</td>
+                      <td className="font-mono text-xs">{byId[u.licenseId]?.code ?? '—'}</td>
+                      <td>{u.callsMonth}</td>
+                      <td>{u.callsTotal}</td>
+                      <td>{u.audioCalls}</td>
+                      <td>{u.tokensTotal.toLocaleString('es')}</td>
+                      <td className="font-semibold text-teal-700">${u.costMonthUsd.toFixed(4)}</td>
+                      <td>${u.costTotalUsd.toFixed(4)}</td>
+                    </tr>
+                  ))}
+                  {usageByLicense.length === 0 && (
+                    <tr>
+                      <td colSpan={8} className="py-4 text-slate-500">
+                        Aún no hay consumo registrado. Aparecerá automáticamente con cada mensaje o audio procesado por Gemini.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            <div className={`${card} overflow-x-auto`}>
+              <h3 className="font-bold text-sm mb-2">Últimas llamadas a Gemini</h3>
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="text-left text-slate-600 border-b">
+                    <th className="py-2">Fecha</th>
+                    <th>Empresa</th>
+                    <th>Modelo</th>
+                    <th>Tipo</th>
+                    <th>Tokens (in/out)</th>
+                    <th>Costo USD</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {aiUsage.slice(0, 50).map((u) => (
+                    <tr key={u.id} className="border-b">
+                      <td className="py-2 whitespace-nowrap text-xs">{fmt(u.created_at)}</td>
+                      <td>{byId[u.license_id]?.customer_name || '—'}</td>
+                      <td className="font-mono text-xs">{u.model}</td>
+                      <td className="text-xs">{u.had_audio ? '🎙️ Audio' : '💬 Texto'}</td>
+                      <td className="text-xs">{u.input_tokens} / {u.output_tokens}</td>
+                      <td className="text-xs font-mono">${Number(u.estimated_cost_usd).toFixed(6)}</td>
+                    </tr>
+                  ))}
+                  {aiUsage.length === 0 && (
+                    <tr><td colSpan={6} className="py-3 text-slate-500">Sin llamadas todavía.</td></tr>
+                  )}
                 </tbody>
               </table>
             </div>
