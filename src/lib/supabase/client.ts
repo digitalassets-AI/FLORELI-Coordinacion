@@ -2,11 +2,11 @@ import { createClient, type SupabaseClient, type Provider } from '@supabase/supa
 import type { AppRole } from '../../types/florcoord';
 
 const supabaseUrl =
-  process.env.NEXT_PUBLIC_SUPABASE_URL ?? 'https://xbtnyccnrsghtbohcotu.supabase.co';
+  process.env.NEXT_PUBLIC_SUPABASE_URL ?? 'https://yggbhjfxjrrwtvunxxei.supabase.co';
 const supabaseAnonKey =
   process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ??
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ??
-  'sb_publishable_hKtlcf1blspNVdTKdwzX8g_EKtNh4w_';
+  'sb_publishable__IskFVs8udoHl5cokg2krg_nHW5BtNv';
 
 export const isSupabaseConfigured = Boolean(
   supabaseUrl &&
@@ -17,7 +17,7 @@ export const isSupabaseConfigured = Boolean(
 
 /**
  * Cliente singleton de Supabase configurado para Tauri v2 + Next.js (Static Export)
- * conectado al proyecto Floreli Coordinacion (xbtnyccnrsghtbohcotu).
+ * conectado al proyecto FLORELI-Coordinacion (yggbhjfxjrrwtvunxxei).
  */
 export const supabase: SupabaseClient = createClient(supabaseUrl, supabaseAnonKey, {
   auth: {
