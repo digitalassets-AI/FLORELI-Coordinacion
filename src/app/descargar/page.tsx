@@ -4,67 +4,276 @@ import React, { useState } from 'react';
 import { supabase } from '@/lib/supabase/client';
 import { normalizeCode } from '@/lib/license';
 
+const OWNER_PHONE_DISPLAY = '0969029183';
+const OWNER_WHATSAPP_URL =
+  'https://wa.me/593969029183?text=' +
+  encodeURIComponent('Hola, quiero solicitar un código de activación para Floreli Coordinación.');
+
 export default function DescargarPage() {
+  // Sección 1: Ya tengo código -> descargar
   const [code, setCode] = useState('');
   const [url, setUrl] = useState('');
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [codeError, setCodeError] = useState('');
+  const [codeBusy, setCodeBusy] = useState(false);
 
-  const submit = async (e: React.FormEvent) => {
+  // Sección 2: Solicitar código de activación
+  const [companyName, setCompanyName] = useState('');
+  const [contactName, setContactName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [email, setEmail] = useState('');
+  const [note, setNote] = useState('');
+  const [reqBusy, setReqBusy] = useState(false);
+  const [reqError, setReqError] = useState('');
+  const [reqSent, setReqSent] = useState(false);
+
+  const validateCode = async (e: React.FormEvent) => {
     e.preventDefault();
-    setBusy(true);
-    setError('');
+    setCodeBusy(true);
+    setCodeError('');
     setUrl('');
-    const { data, error: err } = await supabase.rpc('request_download', {
+    const { data, error } = await supabase.rpc('request_download', {
       p_code: normalizeCode(code),
       p_user_agent: navigator.userAgent,
     });
-    setBusy(false);
-    if (err) setError(err.message);
+    setCodeBusy(false);
+    if (error) setCodeError(error.message);
     else setUrl(data as string);
   };
 
+  const sendRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setReqBusy(true);
+    setReqError('');
+    const { error } = await supabase.rpc('submit_license_request', {
+      p_company_name: companyName,
+      p_contact_name: contactName,
+      p_phone: phone,
+      p_email: email,
+      p_note: note,
+    });
+    setReqBusy(false);
+    if (error) {
+      setReqError(error.message);
+    } else {
+      setReqSent(true);
+      setCompanyName('');
+      setContactName('');
+      setPhone('');
+      setEmail('');
+      setNote('');
+    }
+  };
+
   return (
-    <div className="min-h-screen flex items-center justify-center bg-[#EEF2F6] p-6">
-      <form
-        onSubmit={submit}
-        className="max-w-md w-full bg-[#FAF9F6] border border-slate-300 rounded-xl shadow-sm p-8"
-      >
-        <div className="w-12 h-12 rounded-full bg-teal-700 text-white flex items-center justify-center mx-auto mb-4 text-lg font-bold">
-          FC
+    <div className="min-h-screen bg-[#EEF2F6] text-slate-900">
+      {/* Encabezado */}
+      <header className="bg-slate-900 text-white">
+        <div className="max-w-5xl mx-auto px-6 py-10">
+          <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
+            <div className="flex items-center gap-3">
+              <div className="w-11 h-11 rounded-full bg-teal-600 text-white flex items-center justify-center font-bold text-lg">
+                FC
+              </div>
+              <div>
+                <div className="text-xl font-bold tracking-tight">Floreli Coordinación</div>
+                <div className="text-xs text-slate-300">
+                  Software especializado en coordinación, recepción y despacho florícola
+                </div>
+              </div>
+            </div>
+            <a
+              href={OWNER_WHATSAPP_URL}
+              target="_blank"
+              rel="noreferrer"
+              className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm"
+            >
+              WhatsApp Activación: {OWNER_PHONE_DISPLAY}
+            </a>
+          </div>
+
+          <h1 className="text-3xl md:text-4xl font-bold leading-tight max-w-3xl">
+            Control total de tu poscosecha, pedidos, proveedores y despacho en un solo sistema
+          </h1>
+          <p className="text-slate-300 mt-3 max-w-2xl text-base">
+            Diseñado junto a coordinadores y fincas florícolas con años de experiencia real en
+            exportación. Creado para eliminar errores de conteo, agilizar liquidaciones por medida
+            (60/65/70 cm) y automatizar tus pedidos con Telegram e Inteligencia Artificial.
+          </p>
+
+          <div className="grid sm:grid-cols-3 gap-3 mt-7 text-sm">
+            <div className="bg-slate-800/80 border border-slate-700 rounded-xl p-4">
+              <div className="font-bold text-teal-300 mb-1">Experiencia comprobada en fincas</div>
+              <p className="text-slate-300 text-xs">
+                Probado en operaciones reales con equipos experimentados en coordinación floral,
+                recepción de muelle y guías de despacho.
+              </p>
+            </div>
+            <div className="bg-slate-800/80 border border-slate-700 rounded-xl p-4">
+              <div className="font-bold text-teal-300 mb-1">Respaldos seguros en la nube</div>
+              <p className="text-slate-300 text-xs">
+                Tus datos trabajan incluso sin internet y se respaldan comprimidos con recuperación
+                asistida si llegas a perder tu equipo.
+              </p>
+            </div>
+            <div className="bg-slate-800/80 border border-slate-700 rounded-xl p-4">
+              <div className="font-bold text-teal-300 mb-1">Bot de Telegram propio + IA</div>
+              <p className="text-slate-300 text-xs">
+                Cada empresa conecta su propio bot privado para leer pedidos y ofertas
+                automáticamente sin mezclar información.
+              </p>
+            </div>
+          </div>
         </div>
-        <h1 className="text-2xl font-bold text-center mb-1">Descargar Floreli Coordinación</h1>
-        <p className="text-sm text-slate-600 text-center mb-5">
-          Ingresa tu código de activación para obtener el instalador.
-        </p>
-        <input
-          value={code}
-          onChange={(e) => setCode(normalizeCode(e.target.value))}
-          placeholder="XXXX-XXXX-XXXX-XXXX"
-          className="w-full border border-slate-300 rounded-lg px-3 py-2 text-center font-mono tracking-wider text-lg bg-white"
-        />
-        {error && <p className="text-sm text-red-700 mt-3 text-center">{error}</p>}
-        {!url && (
-          <button
-            type="submit"
-            disabled={busy || code.length < 19}
-            className="w-full mt-4 bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white font-semibold rounded-lg py-2"
-          >
-            {busy ? 'Verificando…' : 'Validar código'}
-          </button>
-        )}
-        {url && (
-          <a
-            href={url}
-            className="block text-center w-full mt-4 bg-teal-700 hover:bg-teal-800 text-white font-semibold rounded-lg py-2"
-          >
-            Descargar instalador
-          </a>
-        )}
-        <p className="text-xs text-slate-500 text-center mt-4">
-          ¿No tienes código? Solicítalo a tu proveedor.
-        </p>
-      </form>
+      </header>
+
+      {/* Cuerpo principal: 2 columnas */}
+      <main className="max-w-5xl mx-auto px-6 py-10 grid md:grid-cols-2 gap-6">
+        {/* Columna 1: Descargar con código */}
+        <section className="bg-[#FAF9F6] border border-slate-300 rounded-xl shadow-sm p-6 flex flex-col justify-between">
+          <div>
+            <span className="inline-block text-xs font-bold uppercase tracking-wider text-teal-800 bg-teal-100 px-2.5 py-1 rounded-full mb-3">
+              ¿Ya tienes tu código?
+            </span>
+            <h2 className="text-2xl font-bold mb-1">Descargar Floreli Coordinación</h2>
+            <p className="text-sm text-slate-600 mb-5">
+              Ingresa el código de activación que te entregamos para descargar el instalador
+              oficial.
+            </p>
+
+            <form onSubmit={validateCode} className="space-y-3">
+              <input
+                value={code}
+                onChange={(e) => setCode(normalizeCode(e.target.value))}
+                placeholder="XXXX-XXXX-XXXX-XXXX"
+                className="w-full border border-slate-300 rounded-lg px-3 py-2.5 text-center font-mono tracking-wider text-lg bg-white"
+              />
+              {codeError && <p className="text-sm text-red-700 text-center">{codeError}</p>}
+              {!url && (
+                <button
+                  type="submit"
+                  disabled={codeBusy || code.length < 19}
+                  className="w-full bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white font-semibold rounded-lg py-2.5 cursor-pointer"
+                >
+                  {codeBusy ? 'Verificando código…' : 'Validar código y obtener descarga'}
+                </button>
+              )}
+              {url && (
+                <a
+                  href={url}
+                  className="block text-center w-full bg-emerald-700 hover:bg-emerald-800 text-white font-semibold rounded-lg py-2.5"
+                >
+                  Descargar instalador ahora
+                </a>
+              )}
+            </form>
+          </div>
+
+          <div className="mt-6 pt-4 border-t border-slate-200 text-xs text-slate-600 space-y-1">
+            <div className="font-semibold text-slate-800">Soporte directo y activación inmediata:</div>
+            <div>
+              Escríbenos por WhatsApp o llámanos al{' '}
+              <a
+                href={OWNER_WHATSAPP_URL}
+                target="_blank"
+                rel="noreferrer"
+                className="font-bold text-teal-700 underline"
+              >
+                {OWNER_PHONE_DISPLAY}
+              </a>{' '}
+              para activar tu programa o recibir asistencia en la instalación.
+            </div>
+          </div>
+        </section>
+
+        {/* Columna 2: Solicitar código */}
+        <section className="bg-white border border-slate-300 rounded-xl shadow-sm p-6">
+          <span className="inline-block text-xs font-bold uppercase tracking-wider text-amber-800 bg-amber-100 px-2.5 py-1 rounded-full mb-3">
+            ¿Nuevo cliente?
+          </span>
+          <h2 className="text-2xl font-bold mb-1">Solicitar código de activación</h2>
+          <p className="text-sm text-slate-600 mb-4">
+            Déjanos tus datos y nos pondremos en contacto contigo, o escríbenos directo al{' '}
+            <strong className="text-slate-900">{OWNER_PHONE_DISPLAY}</strong> para activar tu
+            licencia al instante.
+          </p>
+
+          {reqSent ? (
+            <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-900 space-y-2 text-sm">
+              <div className="font-bold text-base">¡Solicitud recibida!</div>
+              <p>
+                Ya enviamos tu petición al administrador. Si deseas acelerar la activación,
+                escríbenos ahora por WhatsApp al <strong>{OWNER_PHONE_DISPLAY}</strong>.
+              </p>
+              <div className="flex flex-wrap gap-2 pt-2">
+                <a
+                  href={OWNER_WHATSAPP_URL}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-semibold text-sm"
+                >
+                  Escribir al {OWNER_PHONE_DISPLAY}
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setReqSent(false)}
+                  className="px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-700 text-sm cursor-pointer"
+                >
+                  Enviar otra solicitud
+                </button>
+              </div>
+            </div>
+          ) : (
+            <form onSubmit={sendRequest} className="space-y-3">
+              <input
+                required
+                value={companyName}
+                onChange={(e) => setCompanyName(e.target.value)}
+                placeholder="Nombre de tu finca o empresa *"
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white"
+              />
+              <input
+                value={contactName}
+                onChange={(e) => setContactName(e.target.value)}
+                placeholder="Tu nombre"
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white"
+              />
+              <input
+                required
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder="Tu WhatsApp o teléfono *"
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white"
+              />
+              <input
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="Correo electrónico (opcional)"
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white"
+              />
+              <textarea
+                rows={2}
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder="Cuántos equipos necesitas o comentario (opcional)"
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-white"
+              />
+              {reqError && <p className="text-sm text-red-700">{reqError}</p>}
+              <button
+                type="submit"
+                disabled={reqBusy}
+                className="w-full bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-semibold rounded-lg py-2.5 cursor-pointer"
+              >
+                {reqBusy ? 'Enviando solicitud…' : 'Solicitar código de activación'}
+              </button>
+            </form>
+          )}
+        </section>
+      </main>
+
+      <footer className="max-w-5xl mx-auto px-6 pb-10 text-center text-xs text-slate-500">
+        Floreli Coordinación · Activación y soporte directo: WhatsApp {OWNER_PHONE_DISPLAY}
+      </footer>
     </div>
   );
 }

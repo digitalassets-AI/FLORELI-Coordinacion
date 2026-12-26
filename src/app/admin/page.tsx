@@ -67,8 +67,19 @@ interface TelegramMsgRow {
   status: string;
   created_at: string;
 }
+interface LicenseRequestRow {
+  id: string;
+  company_name: string;
+  contact_name: string;
+  phone: string;
+  email: string;
+  note: string;
+  status: 'pending' | 'approved' | 'rejected';
+  license_id: string | null;
+  created_at: string;
+}
 
-type Tab = 'resumen' | 'licencias' | 'descargas' | 'dispositivos' | 'respaldos' | 'telegram' | 'config';
+type Tab = 'resumen' | 'solicitudes' | 'licencias' | 'descargas' | 'dispositivos' | 'respaldos' | 'telegram' | 'config';
 
 const fmt = (d: string | null) => (d ? new Date(d).toLocaleString('es') : '—');
 const card = 'bg-white border border-slate-300 rounded-xl p-4';
@@ -88,6 +99,7 @@ export default function AdminPage() {
   const [backups, setBackups] = useState<BackupRow[]>([]);
   const [tgLinks, setTgLinks] = useState<TelegramLinkRow[]>([]);
   const [tgMsgs, setTgMsgs] = useState<TelegramMsgRow[]>([]);
+  const [requests, setRequests] = useState<LicenseRequestRow[]>([]);
   const [downloadUrl, setDownloadUrl] = useState('');
   const [msg, setMsg] = useState('');
   const [busyBackupId, setBusyBackupId] = useState<string | null>(null);
@@ -101,7 +113,7 @@ export default function AdminPage() {
   const [fDays, setFDays] = useState('');
 
   const loadAll = useCallback(async () => {
-    const [l, d, dl, bk, tgl, tgm, s] = await Promise.all([
+    const [l, d, dl, bk, tgl, tgm, rq, s] = await Promise.all([
       supabase.from('licenses').select('*').order('created_at', { ascending: false }),
       supabase.from('license_devices').select('*').order('last_seen', { ascending: false }),
       supabase.from('download_log').select('*').order('downloaded_at', { ascending: false }).limit(500),
@@ -112,6 +124,7 @@ export default function AdminPage() {
         .limit(500),
       supabase.from('telegram_links').select('*').order('linked_at', { ascending: false }),
       supabase.from('telegram_messages').select('*').order('created_at', { ascending: false }).limit(100),
+      supabase.from('license_requests').select('*').order('created_at', { ascending: false }).limit(200),
       supabase.from('app_settings').select('value').eq('key', 'download_url').maybeSingle(),
     ]);
     setLicenses((l.data as License[]) ?? []);
@@ -120,6 +133,7 @@ export default function AdminPage() {
     setBackups((bk.data as BackupRow[]) ?? []);
     setTgLinks((tgl.data as TelegramLinkRow[]) ?? []);
     setTgMsgs((tgm.data as TelegramMsgRow[]) ?? []);
+    setRequests((rq.data as LicenseRequestRow[]) ?? []);
     setDownloadUrl((s.data as { value: string } | null)?.value ?? '');
   }, []);
 
@@ -231,6 +245,37 @@ export default function AdminPage() {
     void loadAll();
   };
 
+  const approveRequest = async (r: LicenseRequestRow) => {
+    const { data, error } = await supabase.rpc('admin_create_licenses', {
+      p_count: 1,
+      p_customer: r.company_name,
+      p_contact: [r.contact_name, r.phone, r.email].filter(Boolean).join(' · '),
+      p_note: r.note || 'Solicitud web',
+      p_max_devices: 1,
+      p_expires: null,
+    });
+    if (error) return flash(`Error: ${error.message}`);
+    const created = ((data as License[]) ?? [])[0];
+    if (created) {
+      await supabase
+        .from('license_requests')
+        .update({ status: 'approved', license_id: created.id, resolved_at: new Date().toISOString() })
+        .eq('id', r.id);
+      await navigator.clipboard?.writeText(created.code).catch(() => undefined);
+      flash(`Código ${created.code} creado para ${r.company_name} y copiado al portapapeles.`);
+    }
+    void loadAll();
+  };
+
+  const rejectRequest = async (r: LicenseRequestRow) => {
+    await supabase
+      .from('license_requests')
+      .update({ status: 'rejected', resolved_at: new Date().toISOString() })
+      .eq('id', r.id);
+    flash(`Solicitud de ${r.company_name} rechazada.`);
+    void loadAll();
+  };
+
   const saveUrl = async () => {
     const { error } = await supabase
       .from('app_settings')
@@ -266,8 +311,11 @@ export default function AdminPage() {
       </div>
     );
 
+  const pendingRequests = requests.filter((r) => r.status === 'pending').length;
+
   const tabs: [Tab, string][] = [
     ['resumen', 'Resumen'],
+    ['solicitudes', pendingRequests > 0 ? `Solicitudes (${pendingRequests})` : 'Solicitudes'],
     ['licencias', 'Licencias'],
     ['descargas', 'Descargas'],
     ['dispositivos', 'Quién lo usa'],
@@ -301,6 +349,7 @@ export default function AdminPage() {
         {tab === 'resumen' && (
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
             {[
+              ['Solicitudes pendientes', pendingRequests],
               ['Licencias creadas', licenses.length],
               ['Activadas', licenses.filter((l) => l.status === 'active').length],
               ['Descargas', downloads.length],
@@ -312,6 +361,91 @@ export default function AdminPage() {
                 <div className="text-sm text-slate-600">{t}</div>
               </div>
             ))}
+          </div>
+        )}
+
+        {tab === 'solicitudes' && (
+          <div className={`${card} overflow-x-auto`}>
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="text-left text-slate-600 border-b">
+                  <th className="py-2">Fecha</th>
+                  <th>Finca / Empresa</th>
+                  <th>Contacto</th>
+                  <th>Nota</th>
+                  <th>Estado</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                {requests.map((r) => {
+                  const assignedCode = r.license_id ? byId[r.license_id]?.code : '';
+                  const digits = r.phone.replace(/\D/g, '');
+                  const waPhone = digits.startsWith('0') ? `593${digits.slice(1)}` : digits;
+                  const waHref = assignedCode
+                    ? `https://wa.me/${waPhone}?text=${encodeURIComponent(
+                        `Hola ${r.contact_name || r.company_name}, tu código de activación de Floreli Coordinación es: ${assignedCode}`
+                      )}`
+                    : `https://wa.me/${waPhone}`;
+                  return (
+                    <tr key={r.id} className="border-b align-top">
+                      <td className="py-2 whitespace-nowrap">{fmt(r.created_at)}</td>
+                      <td className="font-medium">{r.company_name}</td>
+                      <td>
+                        <div>{r.contact_name || '—'}</div>
+                        <div className="text-xs text-slate-600">{r.phone} {r.email && `· ${r.email}`}</div>
+                      </td>
+                      <td className="text-xs text-slate-600">{r.note || '—'}</td>
+                      <td className="text-xs">
+                        {r.status === 'pending' && <span className="text-amber-700 font-semibold">Pendiente</span>}
+                        {r.status === 'approved' && (
+                          <div>
+                            <span className="text-emerald-700 font-semibold">Aprobada</span>
+                            {assignedCode && <div className="font-mono">{assignedCode}</div>}
+                          </div>
+                        )}
+                        {r.status === 'rejected' && <span className="text-slate-500">Rechazada</span>}
+                      </td>
+                      <td className="space-x-2 whitespace-nowrap text-xs">
+                        {r.status === 'pending' && (
+                          <>
+                            <button
+                              className="text-teal-700 font-semibold underline"
+                              onClick={() => void approveRequest(r)}
+                            >
+                              Aprobar y crear código
+                            </button>
+                            <button
+                              className="text-red-700 underline"
+                              onClick={() => void rejectRequest(r)}
+                            >
+                              Rechazar
+                            </button>
+                          </>
+                        )}
+                        {waPhone.length >= 9 && (
+                          <a
+                            href={waHref}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-emerald-700 underline"
+                          >
+                            WhatsApp
+                          </a>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+                {requests.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="py-4 text-slate-500">
+                      Aún no hay solicitudes de activación.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
           </div>
         )}
 
