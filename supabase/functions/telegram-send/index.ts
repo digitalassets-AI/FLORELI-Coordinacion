@@ -1,12 +1,12 @@
 // Supabase Edge Function: telegram-send
-// Permite que la app Floreli Coordinación envíe mensajes automáticos a los chats
-// de Telegram vinculados a su licencia (sin exponer TELEGRAM_BOT_TOKEN en el cliente).
+// Envía mensajes usando el BOT PROPIO de la empresa (public.telegram_bots)
+// o, si no tiene uno conectado, usa TELEGRAM_BOT_TOKEN global.
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? '';
 const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
-const BOT_TOKEN = Deno.env.get('TELEGRAM_BOT_TOKEN') ?? '';
+const GLOBAL_BOT_TOKEN = Deno.env.get('TELEGRAM_BOT_TOKEN') ?? '';
 
 const supabase = createClient(SUPABASE_URL, SERVICE_KEY);
 
@@ -37,12 +37,6 @@ Deno.serve(async (req) => {
     if (!cleanCode || !deviceId || !cleanText) {
       return new Response(JSON.stringify({ error: 'Faltan parámetros.' }), {
         status: 400,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
-    }
-    if (!BOT_TOKEN) {
-      return new Response(JSON.stringify({ error: 'TELEGRAM_BOT_TOKEN no configurado.' }), {
-        status: 500,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });
     }
@@ -78,6 +72,21 @@ Deno.serve(async (req) => {
       });
     }
 
+    // Buscar el bot propio de esta empresa
+    const { data: botRow } = await supabase
+      .from('telegram_bots')
+      .select('bot_token, is_active')
+      .eq('license_id', lic.id)
+      .maybeSingle();
+
+    const botToken = botRow?.is_active ? botRow.bot_token : GLOBAL_BOT_TOKEN;
+    if (!botToken) {
+      return new Response(
+        JSON.stringify({ error: 'Esta empresa aún no ha conectado su bot de Telegram.' }),
+        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
+
     let query = supabase
       .from('telegram_links')
       .select('chat_id')
@@ -95,7 +104,7 @@ Deno.serve(async (req) => {
     }
 
     for (const target of targets) {
-      await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`, {
+      await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ chat_id: target, text: cleanText }),

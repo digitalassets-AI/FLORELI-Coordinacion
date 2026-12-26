@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useMemo } from 'react';
+import TelegramBotModule from './TelegramBotModule';
 import {
   Download,
   Upload,
@@ -2234,6 +2235,8 @@ export function AdminPanelModule({
           </button>
         </div>
       </div>
+
+      <TelegramBotModule onNotify={onNotify} />
     </div>
   );
 }

@@ -506,11 +506,10 @@ export default function AdminPage() {
                 Las claves privadas nunca se guardan en la web: van en <strong>Supabase Edge Functions</strong>.
               </p>
               <ol className="list-decimal list-inside space-y-1 text-xs">
-                <li>Ejecuta <code>supabase/migrations/004_telegram_ai.sql</code> en el Editor SQL.</li>
-                <li>Crea un bot con <strong>@BotFather</strong> y obtén su token; consigue tu clave de Gemini en <strong>Google AI Studio</strong>.</li>
-                <li>Configura los secretos: <code>supabase secrets set TELEGRAM_BOT_TOKEN=... GEMINI_API_KEY=...</code></li>
-                <li>Despliega: <code>supabase functions deploy telegram-webhook --no-verify-jwt</code> y <code>supabase functions deploy telegram-send --no-verify-jwt</code>.</li>
-                <li>Registra el webhook en Telegram apuntando a <code>https://yggbhjfxjrrwtvunxxei.supabase.co/functions/v1/telegram-webhook</code>.</li>
+                <li>Ejecuta <code>004_telegram_ai.sql</code> y <code>005_telegram_per_company_bots.sql</code> en el Editor SQL.</li>
+                <li>Cada empresa crea su propio bot en <strong>@BotFather</strong> y lo conecta desde la app (<em>9. Mi Finca y Nube</em>), sin mezclar datos entre empresas.</li>
+                <li>Guarda tu secreto <code>GEMINI_API_KEY</code> en <strong>Edge Functions → Secrets</strong>.</li>
+                <li>Despliega: <code>npx supabase functions deploy telegram-connect --no-verify-jwt</code>, <code>telegram-webhook --no-verify-jwt</code> y <code>telegram-send --no-verify-jwt</code>.</li>
               </ol>
             </div>
 

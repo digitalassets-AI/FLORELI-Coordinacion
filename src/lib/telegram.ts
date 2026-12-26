@@ -1,6 +1,25 @@
 import { supabase } from './supabase/client';
 import { getDeviceId, getStoredCode } from './license';
 
+export interface TelegramBotStatus {
+  connected: boolean;
+  botUsername?: string;
+  botName?: string;
+  updatedAt?: string;
+}
+
+export interface TelegramLinkRow {
+  id: string;
+  license_id: string;
+  chat_id: number;
+  chat_title: string;
+  username: string;
+  contact_role: 'PENDIENTE' | 'CLIENTE' | 'PROVEEDOR' | 'OWNER';
+  contact_name: string;
+  is_active: boolean;
+  linked_at: string;
+}
+
 export interface TelegramParsedItem {
   variety: string;
   color?: string;
@@ -27,6 +46,63 @@ export interface TelegramMessageRow {
   status: 'pending' | 'applied' | 'ignored' | 'sent' | 'error';
   error_text: string;
   created_at: string;
+}
+
+export async function connectMyTelegramBot(
+  botToken: string
+): Promise<{ ok: boolean; botUsername: string; botName: string }> {
+  const code = getStoredCode();
+  if (!code) throw new Error('Activa tu licencia primero antes de conectar tu bot de Telegram.');
+  const { data, error } = await supabase.functions.invoke('telegram-connect', {
+    body: { code, deviceId: getDeviceId(), botToken: botToken.trim() },
+  });
+  if (error) throw new Error(error.message);
+  const parsed = data as { ok?: boolean; botUsername?: string; botName?: string; error?: string };
+  if (parsed?.error) throw new Error(parsed.error);
+  return {
+    ok: Boolean(parsed?.ok),
+    botUsername: parsed?.botUsername ?? '',
+    botName: parsed?.botName ?? '',
+  };
+}
+
+export async function getMyTelegramBotStatus(): Promise<TelegramBotStatus> {
+  const code = getStoredCode();
+  if (!code) return { connected: false };
+  const { data, error } = await supabase.rpc('get_my_telegram_bot', {
+    p_code: code,
+    p_device_id: getDeviceId(),
+  });
+  if (error) return { connected: false };
+  return (data as TelegramBotStatus) ?? { connected: false };
+}
+
+export async function fetchMyTelegramLinks(): Promise<TelegramLinkRow[]> {
+  const code = getStoredCode();
+  if (!code) return [];
+  const { data, error } = await supabase.rpc('get_my_telegram_links', {
+    p_code: code,
+    p_device_id: getDeviceId(),
+  });
+  if (error) throw new Error(error.message);
+  return (data as TelegramLinkRow[]) ?? [];
+}
+
+export async function updateMyTelegramLink(
+  chatId: number,
+  role: 'PENDIENTE' | 'CLIENTE' | 'PROVEEDOR' | 'OWNER',
+  name: string
+): Promise<void> {
+  const code = getStoredCode();
+  if (!code) throw new Error('Licencia no activada.');
+  const { error } = await supabase.rpc('update_my_telegram_link', {
+    p_code: code,
+    p_device_id: getDeviceId(),
+    p_chat_id: chatId,
+    p_role: role,
+    p_name: name,
+  });
+  if (error) throw new Error(error.message);
 }
 
 export async function fetchTelegramInbox(limit = 50): Promise<TelegramMessageRow[]> {
