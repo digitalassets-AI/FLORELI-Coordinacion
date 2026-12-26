@@ -1,13 +1,13 @@
-// Supabase Edge Function: telegram-webhook (v5)
+// Supabase Edge Function: telegram-webhook (v6)
+// - Soporta TEXTO y NOTAS DE VOZ / AUDIO (Telegram voice/audio) analizados directo con Gemini!
 // - Bot propio por empresa (?bot=<id>&secret=<secret>)
-// - Varios números autorizados (contact_role = 'OWNER') pueden controlar el bot:
-//     * Pedir informe (/estado, "que falta", "como vamos")
+// - Varios números autorizados (contact_role = 'OWNER') controlan el bot:
+//     * Pedir informe (/estado, "que falta", "como vamos") — por texto o voz
 //     * "añade este proveedor <Nombre>" -> AGREGAR_PROVEEDOR
 //     * "añade este cliente <Nombre>" -> AGREGAR_CLIENTE
 //     * "añade extra 10 bl de la señora <Nombre>" -> AGREGAR_EXTRA_PROVEEDOR
 //     * Órdenes de clientes -> PEDIDO_CLIENTE
 // - Todos los demás chats son PROVEEDOR (OFERTA_PROVEEDOR / RESPUESTA_SI / RESPUESTA_NO)
-// - Detecta HOY vs MAÑANA (hora Ecuador UTC-5) y los 12 colores exactos.
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
@@ -26,6 +26,37 @@ async function sendTelegram(botToken: string, chatId: number, text: string) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ chat_id: chatId, text }),
   });
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+async function downloadTelegramFileBase64(
+  botToken: string,
+  fileId: string
+): Promise<{ b64: string; mimeType: string } | null> {
+  const infoRes = await fetch(
+    `https://api.telegram.org/bot${botToken}/getFile?file_id=${encodeURIComponent(fileId)}`
+  );
+  const info = await infoRes.json();
+  const filePath: string | undefined = info?.result?.file_path;
+  if (!infoRes.ok || !filePath) return null;
+
+  const fileRes = await fetch(`https://api.telegram.org/file/bot${botToken}/${filePath}`);
+  if (!fileRes.ok) return null;
+  const bytes = new Uint8Array(await fileRes.arrayBuffer());
+  const mimeType = filePath.endsWith('.mp3')
+    ? 'audio/mpeg'
+    : filePath.endsWith('.m4a')
+    ? 'audio/mp4'
+    : 'audio/ogg';
+  return { b64: bytesToBase64(bytes), mimeType };
 }
 
 function getEcuadorDates(): { today: string; tomorrow: string } {
@@ -49,6 +80,7 @@ interface ParsedMessage {
   kind: MsgKind;
   partyName: string;
   targetDate: string;
+  transcript?: string;
   summary: string;
   items: Array<{
     variety: string;
@@ -72,13 +104,15 @@ function isStatusQuery(text: string): boolean {
   );
 }
 
-async function parseWithGemini(
-  rawText: string,
-  isOwner: boolean,
-  senderName: string,
-  today: string,
-  tomorrow: string
-): Promise<ParsedMessage> {
+async function parseWithGemini(params: {
+  rawText: string;
+  audio?: { b64: string; mimeType: string } | null;
+  isOwner: boolean;
+  senderName: string;
+  today: string;
+  tomorrow: string;
+}): Promise<ParsedMessage> {
+  const { rawText, audio, isOwner, senderName, today, tomorrow } = params;
   if (!GEMINI_KEY) {
     return {
       kind: isOwner ? 'PEDIDO_CLIENTE' : 'OFERTA_PROVEEDOR',
@@ -94,6 +128,7 @@ async function parseWithGemini(
 - Si pide crear/añadir un nuevo proveedor (ej. "añade este proveedor Finca San Juan", "agrega proveedor señora María") -> "AGREGAR_PROVEEDOR" (partyName = nombre del proveedor).
 - Si pide crear/añadir un nuevo cliente (ej. "añade este cliente Jet Fresh", "agrega cliente Flora Export") -> "AGREGAR_CLIENTE" (partyName = nombre del cliente).
 - Si pide añadir flor EXTRA o adicional de un proveedor / señora (ej. "añade extra 10 bl de la señora María", "agrega 15 morado extra de don Carlos") -> "AGREGAR_EXTRA_PROVEEDOR" (partyName = nombre de la señora/proveedor, items = las flores extra).
+- Si pide un informe o pregunta qué falta / cómo va la coordinación -> "OTRO".
 - Si envía un pedido de un cliente -> "PEDIDO_CLIENTE" (partyName = nombre del cliente, items = las flores pedidas).`
     : `Este mensaje viene del PROVEEDOR "${senderName}":
 - Si ofrece flor normalmente -> "OFERTA_PROVEEDOR".
@@ -105,6 +140,7 @@ Fecha de HOY: ${today}. Fecha de MAÑANA: ${tomorrow}.
 ${roleHint}
 
 Reglas:
+- Si recibes un AUDIO, primero transcríbelo fielmente en español en el campo "transcript" y analiza ese contenido.
 - Si dice "para mañana" / "mañana tengo" -> targetDate = "${tomorrow}". Si no -> targetDate = "${today}".
 - Colores válidos EXACTOS (mapea abreviaturas como "bl"->"BLANCO", "mor"->"MORADO", "fux/fucsia"->"FUXIA", "lav/lila"->"LAVENDER", "ros"->"ROSADO", "ama"->"AMARILLO", "apr"->"APRICO", "red/rojo"->"REDISH", "rub"->"RUBI", "bb/bebe"->"BEBE", "mau"->"MAUVE", "bic"->"BICOLOR"):
   BLANCO, MORADO, LAVENDER, FUXIA, ROSADO, AMARILLO, APRICO, REDISH, RUBI, BEBE, MAUVE, BICOLOR
@@ -116,6 +152,7 @@ Reglas:
 
 Devuelve JSON estricto:
 {
+  "transcript": "texto transcrito si fue audio, o el mismo texto",
   "kind": "PEDIDO_CLIENTE" | "OFERTA_PROVEEDOR" | "RESPUESTA_SI" | "RESPUESTA_NO" | "AGREGAR_CLIENTE" | "AGREGAR_PROVEEDOR" | "AGREGAR_EXTRA_PROVEEDOR" | "OTRO",
   "partyName": "nombre limpio del cliente o proveedor/señora",
   "targetDate": "${today}",
@@ -124,16 +161,19 @@ Devuelve JSON estricto:
     { "variety": "ROSAS", "color": "BLANCO", "lengthCm": 70, "bunches": 10 }
   ]
 }
-Solo devuelve el JSON, sin texto extra.
-Mensaje:
-"""${rawText}"""`;
+Solo devuelve el JSON, sin texto extra.${rawText ? `\nMensaje de texto:\n"""${rawText}"""` : '\nAnaliza el audio adjunto.'}`;
+
+  const parts: Array<Record<string, unknown>> = [{ text: prompt }];
+  if (audio) {
+    parts.push({ inlineData: { mimeType: audio.mimeType, data: audio.b64 } });
+  }
 
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${GEMINI_KEY}`;
   const res = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      contents: [{ parts: [{ text: prompt }] }],
+      contents: [{ parts }],
       generationConfig: {
         responseMimeType: 'application/json',
         temperature: 0.1,
@@ -174,6 +214,7 @@ Mensaje:
     kind,
     partyName: String(parsed.partyName || senderName).trim(),
     targetDate,
+    transcript: parsed.transcript ? String(parsed.transcript).trim() : rawText,
     summary: String(parsed.summary || 'Mensaje recibido'),
     items: Array.isArray(parsed.items)
       ? parsed.items.map((it) => ({
@@ -216,8 +257,9 @@ Deno.serve(async (req) => {
     const update = await req.json();
     const message = update?.message ?? update?.edited_message;
     const chatId: number | undefined = message?.chat?.id;
-    const rawText: string = String(message?.text ?? '').trim();
-    if (!chatId || !rawText) return new Response('OK', { status: 200 });
+    const rawText: string = String(message?.text ?? message?.caption ?? '').trim();
+    const audioFileId: string | undefined = message?.voice?.file_id ?? message?.audio?.file_id;
+    if (!chatId || (!rawText && !audioFileId)) return new Response('OK', { status: 200 });
 
     const senderName =
       [message?.from?.first_name, message?.from?.last_name].filter(Boolean).join(' ') ||
@@ -260,7 +302,7 @@ Deno.serve(async (req) => {
         await sendTelegram(
           botToken,
           chatId,
-          '¡Hola! Estás conectado al bot de Floreli Coordinación.\n\n• Proveedores: envíen su oferta de flor (indiquen si es para hoy o mañana).\n• Controladores autorizados: pueden pedir /estado, enviar pedidos, o escribir "añade este proveedor...", "añade este cliente..." o "añade extra 10 bl de...".'
+          '¡Hola! Estás conectado al bot de Floreli Coordinación.\n\n• Puedes escribir o enviar notas de voz 🎙️.\n• Proveedores: envíen su oferta de flor (indiquen si es para hoy o mañana).\n• Controladores autorizados: pueden pedir /estado, enviar pedidos, o decir "añade este proveedor...", "añade este cliente..." o "añade extra 10 bl de...".'
         );
         return new Response('OK', { status: 200 });
       }
@@ -320,7 +362,7 @@ Deno.serve(async (req) => {
       contactName = String(link.contact_name || senderName);
     }
 
-    if (contactRole === 'OWNER' && isStatusQuery(rawText)) {
+    if (contactRole === 'OWNER' && rawText && isStatusQuery(rawText)) {
       const { data: snap } = await supabase
         .from('coordination_snapshots')
         .select('summary_text')
@@ -344,6 +386,12 @@ Deno.serve(async (req) => {
       return new Response('OK', { status: 200 });
     }
 
+    // Descargar audio si es nota de voz
+    let audio: { b64: string; mimeType: string } | null = null;
+    if (audioFileId) {
+      audio = await downloadTelegramFileBase64(botToken, audioFileId);
+    }
+
     const { today, tomorrow } = getEcuadorDates();
     const isOwner = contactRole === 'OWNER';
 
@@ -352,26 +400,51 @@ Deno.serve(async (req) => {
     let errorText = '';
 
     try {
-      parsed = await parseWithGemini(rawText, isOwner, contactName, today, tomorrow);
+      parsed = await parseWithGemini({
+        rawText,
+        audio,
+        isOwner,
+        senderName: contactName,
+        today,
+        tomorrow,
+      });
+
+      // Si el Jefe preguntó estado por nota de voz
+      if (isOwner && parsed.transcript && isStatusQuery(parsed.transcript)) {
+        const { data: snap } = await supabase
+          .from('coordination_snapshots')
+          .select('summary_text')
+          .eq('license_id', licenseId)
+          .maybeSingle();
+        const reply = snap?.summary_text
+          ? snap.summary_text
+          : '📊 Aún no hay datos de coordinación sincronizados hoy.';
+        await sendTelegram(botToken, chatId, reply);
+        return new Response('OK', { status: 200 });
+      }
+
       if (parsed.kind === 'RESPUESTA_NO') status = 'applied';
     } catch (err) {
       parsed = {
         kind: isOwner ? 'PEDIDO_CLIENTE' : 'OFERTA_PROVEEDOR',
         partyName: contactName,
         targetDate: today,
-        summary: rawText.slice(0, 120),
+        transcript: rawText || '[Audio]',
+        summary: rawText ? rawText.slice(0, 120) : 'Audio recibido (error al transcribir)',
         items: [],
       };
       status = 'error';
       errorText = err instanceof Error ? err.message : String(err);
     }
 
+    const storedText = parsed.transcript || rawText || '[Nota de voz]';
+
     await supabase.from('telegram_messages').insert({
       license_id: licenseId,
       chat_id: chatId,
       direction: 'in',
       sender_name: contactName,
-      raw_text: rawText,
+      raw_text: storedText,
       kind: parsed.kind,
       target_date: parsed.targetDate,
       parsed_json: parsed,
@@ -381,6 +454,7 @@ Deno.serve(async (req) => {
 
     const isTomorrow = parsed.targetDate === tomorrow;
     const dateNote = isTomorrow ? ` (para MAÑANA ${parsed.targetDate})` : '';
+    const voicePrefix = audio ? '🎙️ ' : '';
     const itemsPreview =
       parsed.items.length > 0
         ? '\n' +
@@ -392,21 +466,21 @@ Deno.serve(async (req) => {
 
     let replyText = '';
     if (status === 'error') {
-      replyText = '📩 Mensaje guardado (la IA no pudo analizarlo en este momento).';
+      replyText = `${voicePrefix}📩 Mensaje guardado (la IA no pudo procesarlo: ${errorText.slice(0, 80)}).`;
     } else if (parsed.kind === 'AGREGAR_CLIENTE') {
-      replyText = `✅ Orden recibida: agregar cliente "${parsed.partyName}" (si ya existe, no se duplicará).`;
+      replyText = `${voicePrefix}✅ Orden recibida: agregar cliente "${parsed.partyName}" (si ya existe, no se duplicará).`;
     } else if (parsed.kind === 'AGREGAR_PROVEEDOR') {
-      replyText = `✅ Orden recibida: agregar proveedor "${parsed.partyName}" (si ya existe, no se duplicará).`;
+      replyText = `${voicePrefix}✅ Orden recibida: agregar proveedor "${parsed.partyName}" (si ya existe, no se duplicará).`;
     } else if (parsed.kind === 'AGREGAR_EXTRA_PROVEEDOR') {
-      replyText = `✅ Extra registrado para "${parsed.partyName}"${dateNote}:${itemsPreview}`;
+      replyText = `${voicePrefix}✅ Extra registrado para "${parsed.partyName}"${dateNote}:${itemsPreview}`;
     } else if (parsed.kind === 'RESPUESTA_NO') {
-      replyText = `👍 Entendido ${contactName}, gracias por avisar. Mantenemos solo lo ya coordinado.`;
+      replyText = `${voicePrefix}👍 Entendido ${contactName}, gracias por avisar. Mantenemos solo lo ya coordinado.`;
     } else if (parsed.kind === 'RESPUESTA_SI') {
-      replyText = `✅ ¡Excelente ${contactName}! Sumamos tu disponibilidad adicional${dateNote}:${itemsPreview}`;
+      replyText = `${voicePrefix}✅ ¡Excelente ${contactName}! Sumamos tu disponibilidad adicional${dateNote}:${itemsPreview}`;
     } else if (parsed.kind === 'PEDIDO_CLIENTE') {
-      replyText = `✅ Pedido recibido${dateNote} (${parsed.partyName}): ${parsed.summary}${itemsPreview}`;
+      replyText = `${voicePrefix}✅ Pedido recibido${dateNote} (${parsed.partyName}): ${parsed.summary}${itemsPreview}`;
     } else {
-      replyText = `✅ Oferta recibida${dateNote} (${parsed.partyName}): ${parsed.summary}${itemsPreview}\nTe confirmaremos en cuanto se coordine para traer antes del mediodía.`;
+      replyText = `${voicePrefix}✅ Oferta recibida${dateNote} (${parsed.partyName}): ${parsed.summary}${itemsPreview}\nTe confirmaremos en cuanto se coordine para traer antes del mediodía.`;
     }
 
     await sendTelegram(botToken, chatId, replyText);
