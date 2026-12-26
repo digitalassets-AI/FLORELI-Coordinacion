@@ -2,6 +2,7 @@
 
 import React, { useState, useMemo } from 'react';
 import TelegramBotModule from './TelegramBotModule';
+import type { TelegramLinkRow, TelegramMessageRow } from '../lib/telegram';
 import {
   Download,
   Upload,
@@ -2108,6 +2109,8 @@ export function AdminPanelModule({
   realtimeStatus,
   onSyncToSupabaseCloud,
   onSaveCompanyToDb,
+  onApplyTelegramMessage,
+  onSendCoordinationToSuppliers,
   onNotify,
 }: {
   company: CompanyConfig;
@@ -2115,6 +2118,8 @@ export function AdminPanelModule({
   realtimeStatus: string;
   onSyncToSupabaseCloud: () => Promise<void>;
   onSaveCompanyToDb?: () => Promise<void>;
+  onApplyTelegramMessage?: (msg: TelegramMessageRow) => Promise<boolean>;
+  onSendCoordinationToSuppliers?: (links: TelegramLinkRow[]) => Promise<number>;
   onNotify: (msg: string) => void;
 }) {
   const [isSyncing, setIsSyncing] = useState(false);
@@ -2236,7 +2241,11 @@ export function AdminPanelModule({
         </div>
       </div>
 
-      <TelegramBotModule onNotify={onNotify} />
+      <TelegramBotModule
+        onNotify={onNotify}
+        onApplyMessageToErp={onApplyTelegramMessage}
+        onSendCoordinationToSuppliers={onSendCoordinationToSuppliers}
+      />
     </div>
   );
 }

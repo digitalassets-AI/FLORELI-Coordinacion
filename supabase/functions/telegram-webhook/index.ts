@@ -1,10 +1,11 @@
-// Supabase Edge Function: telegram-webhook (v3)
+// Supabase Edge Function: telegram-webhook (v4)
 // - Bot propio por empresa (?bot=<id>&secret=<secret>)
+// - Detecta fecha exacta (HOY vs MAÑANA en hora Ecuador UTC-5)
+// - Detecta respuestas SÍ / NO de proveedores ante preguntas de colores faltantes
 // - Regla por rol:
-//     * OWNER (Jefe de pedidos): puede pedir informe (/estado, "que falta", "como vamos", "informe")
-//       o mandar órdenes de clientes (siempre clasificadas como PEDIDO_CLIENTE).
-//     * Demás chats: por defecto PROVEEDOR (siempre clasificados como OFERTA_PROVEEDOR).
-// - Gemini usa los 12 colores exactos y tipos de caja de Floreli Coordinación.
+//     * OWNER (Jefe de pedidos): informes en vivo (/estado, "que falta") u órdenes de clientes
+//     * Demás chats: PROVEEDOR (ofertas o respuestas SÍ/NO)
+// - Gemini usa los 12 colores exactos y cajas de Floreli Coordinación.
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
@@ -25,9 +26,19 @@ async function sendTelegram(botToken: string, chatId: number, text: string) {
   });
 }
 
+function getEcuadorDates(): { today: string; tomorrow: string } {
+  const nowEc = new Date(Date.now() - 5 * 3600 * 1000);
+  const today = nowEc.toISOString().slice(0, 10);
+  const tom = new Date(nowEc.getTime() + 24 * 3600 * 1000).toISOString().slice(0, 10);
+  return { today, tomorrow: tom };
+}
+
+type MsgKind = 'PEDIDO_CLIENTE' | 'OFERTA_PROVEEDOR' | 'RESPUESTA_SI' | 'RESPUESTA_NO' | 'OTRO';
+
 interface ParsedMessage {
-  kind: 'PEDIDO_CLIENTE' | 'OFERTA_PROVEEDOR' | 'OTRO';
+  kind: MsgKind;
   partyName: string;
+  targetDate: string; // YYYY-MM-DD
   summary: string;
   items: Array<{
     variety: string;
@@ -53,43 +64,49 @@ function isStatusQuery(text: string): boolean {
 
 async function parseWithGemini(
   rawText: string,
-  forcedKind: 'PEDIDO_CLIENTE' | 'OFERTA_PROVEEDOR' | null,
-  senderName: string
+  isOwner: boolean,
+  senderName: string,
+  today: string,
+  tomorrow: string
 ): Promise<ParsedMessage> {
   if (!GEMINI_KEY) {
     return {
-      kind: forcedKind ?? 'OTRO',
+      kind: isOwner ? 'PEDIDO_CLIENTE' : 'OFERTA_PROVEEDOR',
       partyName: senderName,
+      targetDate: today,
       summary: 'GEMINI_API_KEY no configurada',
       items: [],
     };
   }
 
-  const roleHint =
-    forcedKind === 'PEDIDO_CLIENTE'
-      ? 'Este mensaje viene del JEFE DE PEDIDOS: clasifícalo como "PEDIDO_CLIENTE".'
-      : forcedKind === 'OFERTA_PROVEEDOR'
-      ? `Este mensaje viene de un PROVEEDOR (${senderName}): clasifícalo como "OFERTA_PROVEEDOR".`
-      : 'Clasifica si es "PEDIDO_CLIENTE", "OFERTA_PROVEEDOR" o "OTRO".';
+  const roleHint = isOwner
+    ? 'Este mensaje viene del JEFE DE PEDIDOS: clasifícalo como "PEDIDO_CLIENTE".'
+    : `Este mensaje viene del PROVEEDOR "${senderName}":
+- Si ofrece flor normalmente -> "OFERTA_PROVEEDOR".
+- Si responde afirmativamente a un pedido extra (ej. "sí tengo 10 blanco más", "claro te mando 5 morado") -> "RESPUESTA_SI" (incluye las cantidades extra en items).
+- Si responde negativamente (ej. "no tengo más", "ya no me queda", "solo eso", "no") -> "RESPUESTA_NO" (items vacío).`;
 
   const prompt = `Eres el asistente de Floreli Coordinación (software florícola de Ecuador).
+Fecha de HOY: ${today}. Fecha de MAÑANA: ${tomorrow}.
 ${roleHint}
-Reglas del sistema:
-- Colores válidos EXACTOS (mapea cualquier sinónimo o falta de ortografía a uno de estos 12):
+
+Reglas:
+- Si el mensaje dice "para mañana", "mañana tengo", "mañana necesito" -> targetDate = "${tomorrow}". Si no menciona otro día -> targetDate = "${today}".
+- Colores válidos EXACTOS (mapea cualquier sinónimo o error de escritura a uno de estos 12):
   BLANCO, MORADO, LAVENDER, FUXIA, ROSADO, AMARILLO, APRICO, REDISH, RUBI, BEBE, MAUVE, BICOLOR
-  (Ejemplos: "blando"->"BLANCO", "fucsia"->"FUXIA", "lila/lavanda"->"LAVENDER", "apricot/durazno"->"APRICO", "rojo"->"REDISH").
-- Conversiones de cajas a BONCHES (siempre devuelve "bunches" en bonches totales):
-  * 1 HB (half box / media caja / tabaco) = 18 bonches
-  * 1 QB (quarter box / cuarto) = 12 bonches
+  ("blando"->"BLANCO", "fucsia"->"FUXIA", "lila/lavanda"->"LAVENDER", "apricot/durazno"->"APRICO", "rojo"->"REDISH").
+- Conversiones a BONCHES (devuelve siempre "bunches" en bonches totales):
+  * 1 HB / media caja / tabaco = 18 bonches
+  * 1 QB / cuarto = 12 bonches
   * 1 octavo = 8 bonches
-  * Si dice "20 bonches" o "20 bch", bunches = 20.
-- Medidas válidas en cm: 60, 65 o 70 (si no especifica, usa 70).
+- Medidas válidas en cm: 60, 65 o 70 (si no dice, usa 70).
 
 Devuelve JSON estricto:
 {
-  "kind": "PEDIDO_CLIENTE" | "OFERTA_PROVEEDOR" | "OTRO",
-  "partyName": "nombre del cliente (si es pedido) o proveedor (si es oferta)",
-  "summary": "resumen corto en español en 1 línea",
+  "kind": "PEDIDO_CLIENTE" | "OFERTA_PROVEEDOR" | "RESPUESTA_SI" | "RESPUESTA_NO" | "OTRO",
+  "partyName": "nombre del cliente (si es pedido) o proveedor (si es oferta/respuesta)",
+  "targetDate": "${today}",
+  "summary": "resumen corto en español (1 línea)",
   "items": [
     { "variety": "ROSAS", "color": "BLANCO", "lengthCm": 70, "bunches": 24, "boxes": 2, "priceUsd": 0 }
   ]
@@ -119,16 +136,31 @@ Mensaje:
   const data = await res.json();
   const text = data?.candidates?.[0]?.content?.parts?.[0]?.text ?? '{}';
   const parsed = JSON.parse(text) as Partial<ParsedMessage>;
-  const kind =
-    forcedKind ??
-    (parsed.kind === 'PEDIDO_CLIENTE' || parsed.kind === 'OFERTA_PROVEEDOR'
-      ? parsed.kind
-      : 'OTRO');
+
+  const validKinds: MsgKind[] = [
+    'PEDIDO_CLIENTE',
+    'OFERTA_PROVEEDOR',
+    'RESPUESTA_SI',
+    'RESPUESTA_NO',
+    'OTRO',
+  ];
+  let kind: MsgKind = validKinds.includes(parsed.kind as MsgKind)
+    ? (parsed.kind as MsgKind)
+    : isOwner
+    ? 'PEDIDO_CLIENTE'
+    : 'OFERTA_PROVEEDOR';
+  if (isOwner) kind = 'PEDIDO_CLIENTE';
+
+  const targetDate =
+    typeof parsed.targetDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(parsed.targetDate)
+      ? parsed.targetDate
+      : today;
 
   return {
     kind,
-    partyName: String(parsed.partyName ?? senderName),
-    summary: String(parsed.summary ?? 'Mensaje recibido'),
+    partyName: String(parsed.partyName || senderName),
+    targetDate,
+    summary: String(parsed.summary || 'Mensaje recibido'),
     items: Array.isArray(parsed.items)
       ? parsed.items.map((it) => ({
           variety: String(it.variety ?? 'FLOR'),
@@ -185,7 +217,6 @@ Deno.serve(async (req) => {
     let contactName = senderName;
 
     if (dedicatedLicenseId) {
-      // Auto-registrar nuevos chats como PROVEEDOR por defecto
       await supabase.from('telegram_links').upsert(
         {
           license_id: dedicatedLicenseId,
@@ -215,7 +246,7 @@ Deno.serve(async (req) => {
         await sendTelegram(
           botToken,
           chatId,
-          '¡Hola! Estás conectado al bot de Floreli Coordinación.\n\n• Si eres proveedor, envía directamente tu oferta de flor (colores, bonches y medida).\n• Si eres el jefe de pedidos, escribe /estado o "¿qué falta?" para ver el informe en vivo.'
+          '¡Hola! Estás conectado al bot de Floreli Coordinación.\n\n• Si eres proveedor, envía directamente tu oferta de flor (indica si es para hoy o para mañana).\n• Si eres el jefe de pedidos, escribe /estado o "¿qué falta?" para ver el informe en vivo.'
         );
         return new Response('OK', { status: 200 });
       }
@@ -275,11 +306,11 @@ Deno.serve(async (req) => {
       contactName = String(link.contact_name || senderName);
     }
 
-    // ─── Si es el JEFE (OWNER) pidiendo informe / estado de coordinación ───
+    // Jefe pidiendo estado
     if (contactRole === 'OWNER' && isStatusQuery(rawText)) {
       const { data: snap } = await supabase
         .from('coordination_snapshots')
-        .select('summary_text, updated_at')
+        .select('summary_text')
         .eq('license_id', licenseId)
         .maybeSingle();
 
@@ -300,18 +331,24 @@ Deno.serve(async (req) => {
       return new Response('OK', { status: 200 });
     }
 
-    // Regla automática por rol: OWNER => PEDIDO_CLIENTE, demás => OFERTA_PROVEEDOR
-    const forcedKind: 'PEDIDO_CLIENTE' | 'OFERTA_PROVEEDOR' =
-      contactRole === 'OWNER' ? 'PEDIDO_CLIENTE' : 'OFERTA_PROVEEDOR';
+    const { today, tomorrow } = getEcuadorDates();
+    const isOwner = contactRole === 'OWNER';
 
     let parsed: ParsedMessage;
-    let status: 'pending' | 'error' = 'pending';
+    let status: 'pending' | 'applied' | 'error' = 'pending';
     let errorText = '';
 
     try {
-      parsed = await parseWithGemini(rawText, forcedKind, contactName);
+      parsed = await parseWithGemini(rawText, isOwner, contactName, today, tomorrow);
+      if (parsed.kind === 'RESPUESTA_NO') status = 'applied';
     } catch (err) {
-      parsed = { kind: forcedKind, partyName: contactName, summary: rawText.slice(0, 120), items: [] };
+      parsed = {
+        kind: isOwner ? 'PEDIDO_CLIENTE' : 'OFERTA_PROVEEDOR',
+        partyName: contactName,
+        targetDate: today,
+        summary: rawText.slice(0, 120),
+        items: [],
+      };
       status = 'error';
       errorText = err instanceof Error ? err.message : String(err);
     }
@@ -323,12 +360,14 @@ Deno.serve(async (req) => {
       sender_name: contactName,
       raw_text: rawText,
       kind: parsed.kind,
+      target_date: parsed.targetDate,
       parsed_json: parsed,
       status,
       error_text: errorText,
     });
 
-    const label = parsed.kind === 'PEDIDO_CLIENTE' ? 'Pedido de cliente' : 'Oferta de proveedor';
+    const isTomorrow = parsed.targetDate === tomorrow;
+    const dateNote = isTomorrow ? ` (programado para MAÑANA ${parsed.targetDate})` : '';
     const itemsPreview =
       parsed.items.length > 0
         ? '\n' +
@@ -338,14 +377,20 @@ Deno.serve(async (req) => {
             .join('\n')
         : '';
 
-    await sendTelegram(
-      botToken,
-      chatId,
-      status === 'error'
-        ? '📩 Mensaje guardado (la IA no pudo analizarlo en este momento).'
-        : `✅ ${label} recibido (${parsed.partyName || contactName}): ${parsed.summary}${itemsPreview}`
-    );
+    let replyText = '';
+    if (status === 'error') {
+      replyText = '📩 Mensaje guardado (la IA no pudo analizarlo en este momento).';
+    } else if (parsed.kind === 'RESPUESTA_NO') {
+      replyText = `👍 Entendido ${contactName}, gracias por avisar. Mantenemos solo lo ya coordinado.`;
+    } else if (parsed.kind === 'RESPUESTA_SI') {
+      replyText = `✅ ¡Excelente ${contactName}! Sumamos tu disponibilidad adicional${dateNote}:${itemsPreview}`;
+    } else if (parsed.kind === 'PEDIDO_CLIENTE') {
+      replyText = `✅ Pedido recibido${dateNote} (${parsed.partyName}): ${parsed.summary}${itemsPreview}`;
+    } else {
+      replyText = `✅ Oferta recibida${dateNote} (${parsed.partyName}): ${parsed.summary}${itemsPreview}\nTe confirmaremos en cuanto se coordine para traer antes del mediodía.`;
+    }
 
+    await sendTelegram(botToken, chatId, replyText);
     return new Response('OK', { status: 200 });
   } catch (err) {
     console.error('telegram-webhook error:', err);

@@ -15,7 +15,15 @@ import {
   type TelegramMessageRow,
 } from '@/lib/telegram';
 
-export default function TelegramBotModule({ onNotify }: { onNotify?: (msg: string) => void }) {
+export default function TelegramBotModule({
+  onNotify,
+  onApplyMessageToErp,
+  onSendCoordinationToSuppliers,
+}: {
+  onNotify?: (msg: string) => void;
+  onApplyMessageToErp?: (msg: TelegramMessageRow) => Promise<boolean>;
+  onSendCoordinationToSuppliers?: (links: TelegramLinkRow[]) => Promise<number>;
+}) {
   const [bot, setBot] = useState<TelegramBotStatus>({ connected: false });
   const [token, setToken] = useState('');
   const [connecting, setConnecting] = useState(false);
@@ -25,6 +33,8 @@ export default function TelegramBotModule({ onNotify }: { onNotify?: (msg: strin
   const [sendText, setSendText] = useState('');
   const [sending, setSending] = useState(false);
   const [sendingReport, setSendingReport] = useState(false);
+  const [sendingSuppliers, setSendingSuppliers] = useState(false);
+  const [autoLoad, setAutoLoad] = useState(true);
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
 
@@ -53,6 +63,32 @@ export default function TelegramBotModule({ onNotify }: { onNotify?: (msg: strin
   useEffect(() => {
     void refreshAll();
   }, [refreshAll]);
+
+  // Auto-cargar mensajes pendientes de Telegram al sistema cada 15 segundos
+  useEffect(() => {
+    if (!autoLoad || !bot.connected || !onApplyMessageToErp) return;
+    const id = setInterval(async () => {
+      try {
+        const latest = await fetchTelegramInbox(30);
+        setMessages(latest);
+        const pending = latest.filter(
+          (m) =>
+            m.direction === 'in' &&
+            m.status === 'pending' &&
+            (m.kind === 'PEDIDO_CLIENTE' || m.kind === 'OFERTA_PROVEEDOR' || m.kind === 'RESPUESTA_SI') &&
+            (m.parsed_json?.items?.length ?? 0) > 0
+        );
+        for (const msg of pending) {
+          const ok = await onApplyMessageToErp(msg);
+          if (ok) await updateTelegramMessageStatus(msg.id, 'applied');
+        }
+        if (pending.length > 0) void refreshAll();
+      } catch {
+        // silencioso en polling
+      }
+    }, 15000);
+    return () => clearInterval(id);
+  }, [autoLoad, bot.connected, onApplyMessageToErp, refreshAll]);
 
   const handleConnect = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -116,6 +152,34 @@ export default function TelegramBotModule({ onNotify }: { onNotify?: (msg: strin
     }
   };
 
+  const handleSendSuppliers = async () => {
+    if (!onSendCoordinationToSuppliers) return;
+    setSendingSuppliers(true);
+    setError('');
+    try {
+      const sent = await onSendCoordinationToSuppliers(links);
+      flash(
+        sent > 0
+          ? `Coordinación enviada por Telegram a ${sent} proveedor(es) (antes del mediodía + colores faltantes).`
+          : 'No se encontró ningún proveedor coordinado con chat de Telegram vinculado.'
+      );
+      void refreshAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo enviar a proveedores.');
+    } finally {
+      setSendingSuppliers(false);
+    }
+  };
+
+  const handleApply = async (m: TelegramMessageRow) => {
+    if (!onApplyMessageToErp) return void handleMark(m.id, 'applied');
+    const ok = await onApplyMessageToErp(m);
+    if (ok) {
+      await updateTelegramMessageStatus(m.id, 'applied');
+      void refreshAll();
+    }
+  };
+
   const handleMark = async (id: string, status: 'applied' | 'ignored') => {
     try {
       await updateTelegramMessageStatus(id, status);
@@ -155,6 +219,16 @@ export default function TelegramBotModule({ onNotify }: { onNotify?: (msg: strin
           >
             {sendingReport ? 'Enviando…' : 'Enviar informe al Jefe ahora'}
           </button>
+          {onSendCoordinationToSuppliers && (
+            <button
+              type="button"
+              disabled={sendingSuppliers || !bot.connected || links.length === 0}
+              onClick={() => void handleSendSuppliers()}
+              className="px-3 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-sm font-semibold cursor-pointer"
+            >
+              {sendingSuppliers ? 'Enviando…' : 'Enviar coordinación a Proveedores'}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => void refreshAll()}
@@ -301,8 +375,18 @@ export default function TelegramBotModule({ onNotify }: { onNotify?: (msg: strin
 
       {/* Paso 4: Bandeja analizada por Gemini */}
       <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-2">
-        <div className="text-sm font-bold text-slate-800">
-          4. Mensajes recibidos y analizados por Gemini ({messages.length})
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-sm font-bold text-slate-800">
+            4. Mensajes recibidos y analizados por Gemini ({messages.length})
+          </div>
+          <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={autoLoad}
+              onChange={(e) => setAutoLoad(e.target.checked)}
+            />
+            Subir automáticamente al sistema (cada 15s)
+          </label>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
@@ -321,7 +405,21 @@ export default function TelegramBotModule({ onNotify }: { onNotify?: (msg: strin
                   <td className="py-2 whitespace-nowrap">{m.direction === 'in' ? '⬅ In' : '➡ Out'}</td>
                   <td className="text-xs font-semibold whitespace-nowrap">{m.kind}</td>
                   <td>
-                    <div>{m.parsed_json?.summary || m.raw_text.slice(0, 120)}</div>
+                    <div>
+                      {m.parsed_json?.summary || m.raw_text.slice(0, 120)}
+                      {(m.target_date || m.parsed_json?.targetDate) && (
+                        <span className="ml-2 text-[11px] bg-slate-100 border border-slate-300 rounded px-1.5 py-0.5 font-mono">
+                          {m.target_date || m.parsed_json?.targetDate}
+                        </span>
+                      )}
+                    </div>
+                    {m.parsed_json?.items && m.parsed_json.items.length > 0 && (
+                      <div className="text-xs text-teal-800 mt-0.5">
+                        {m.parsed_json.items
+                          .map((i) => `${i.color ?? ''} ${i.lengthCm ?? 70}cm: ${i.bunches ?? 0} bch`)
+                          .join(' · ')}
+                      </div>
+                    )}
                     <div className="text-xs text-slate-500">{m.sender_name}</div>
                   </td>
                   <td className="text-xs">{m.status}</td>
@@ -330,10 +428,10 @@ export default function TelegramBotModule({ onNotify }: { onNotify?: (msg: strin
                       <>
                         <button
                           type="button"
-                          onClick={() => void handleMark(m.id, 'applied')}
-                          className="text-teal-700 underline cursor-pointer"
+                          onClick={() => void handleApply(m)}
+                          className="text-teal-700 font-semibold underline cursor-pointer"
                         >
-                          Aplicado
+                          Cargar al sistema
                         </button>
                         <button
                           type="button"

@@ -43,7 +43,12 @@ import {
 import { subscribeToFlorCoordRealtime } from '../lib/supabase/realtime';
 import { formatBytes, uploadCompanyBackup } from '../lib/backup';
 import { getStoredCustomer } from '../lib/license';
-import { syncCoordinationSnapshot } from '../lib/telegram';
+import {
+  sendTelegramMessage,
+  syncCoordinationSnapshot,
+  type TelegramLinkRow,
+  type TelegramMessageRow,
+} from '../lib/telegram';
 import {
   ensureAuthenticatedFincaProfile,
   fetchFincaWorkspaceFromSupabase,
@@ -3731,6 +3736,182 @@ export default function FlorCoordDesktopApp() {
                 });
               }
               notify('Configuración de tu finca guardada correctamente.', 'success');
+            }}
+            onApplyTelegramMessage={async (msg: TelegramMessageRow) => {
+              const items = msg.parsed_json?.items ?? [];
+              if (items.length === 0) return false;
+              const targetDate = msg.target_date || msg.parsed_json?.targetDate || operationDate;
+              const partyRaw = (msg.parsed_json?.partyName || msg.sender_name || 'TELEGRAM')
+                .trim()
+                .toUpperCase();
+              const validColors = new Set<FlowerColorCode>([
+                'BLANCO', 'MORADO', 'LAVENDER', 'FUXIA', 'ROSADO', 'AMARILLO',
+                'APRICO', 'REDISH', 'RUBI', 'BEBE', 'MAUVE', 'BICOLOR', 'ASSORTED', 'MOLUCELLAS',
+              ]);
+
+              if (msg.kind === 'PEDIDO_CLIENTE') {
+                setCustomers((prev) => {
+                  const idx = prev.findIndex(
+                    (c) =>
+                      c.name.toUpperCase().includes(partyRaw) ||
+                      partyRaw.includes(c.name.toUpperCase())
+                  );
+                  const isToday = targetDate === operationDate;
+                  if (idx >= 0) {
+                    const next = [...prev];
+                    const existing = { ...next[idx] };
+                    const demand = { ...existing.demand_by_color_bunches };
+                    for (const it of items) {
+                      const col = String(it.color || 'BLANCO').toUpperCase() as FlowerColorCode;
+                      if (!validColors.has(col)) continue;
+                      demand[col] = (demand[col] ?? 0) + Math.max(0, Number(it.bunches) || 0);
+                    }
+                    existing.demand_by_color_bunches = demand;
+                    if (isToday) existing.is_today_order = true;
+                    existing.updated_at = new Date().toISOString();
+                    next[idx] = existing;
+                    return next;
+                  }
+                  const demand: Partial<Record<FlowerColorCode, number>> = {};
+                  for (const it of items) {
+                    const col = String(it.color || 'BLANCO').toUpperCase() as FlowerColorCode;
+                    if (!validColors.has(col)) continue;
+                    demand[col] = (demand[col] ?? 0) + Math.max(0, Number(it.bunches) || 0);
+                  }
+                  const newCust: CustomerRecord = {
+                    id: `cust-tg-${Date.now()}`,
+                    user_id: authUserId,
+                    code: `CLI-${String(prev.length + 1).padStart(3, '0')}`,
+                    name: partyRaw,
+                    order_status: isToday ? 'HOY' : 'PROGRAMADO',
+                    is_today_order: isToday,
+                    is_fixed_order: false,
+                    fixed_days: [],
+                    box_type_id: boxPresets[0]?.id ?? 'HB',
+                    bunches_per_box: 18,
+                    preferred_measure: '70',
+                    presentation: 'EMPAPELADO_PAPEL_CAPUCHON',
+                    demand_by_color_bunches: demand,
+                    packing_notes: `Cargado desde Telegram (${targetDate})`,
+                    priority_level: prev.length + 1,
+                    updated_at: new Date().toISOString(),
+                  };
+                  return [...prev, newCust];
+                });
+                notify(`Pedido de ${partyRaw} (${targetDate}) cargado en 1. Pedidos Clientes.`, 'success');
+                return true;
+              }
+
+              if (msg.kind === 'OFERTA_PROVEEDOR' || msg.kind === 'RESPUESTA_SI') {
+                let supId = '';
+                const existingSup = suppliers.find(
+                  (s) =>
+                    s.name.toUpperCase().includes(partyRaw) ||
+                    partyRaw.includes(s.name.toUpperCase())
+                );
+                if (existingSup) {
+                  supId = existingSup.id;
+                } else {
+                  supId = `sup-tg-${Date.now()}`;
+                  const newSup: SupplierRecord = {
+                    id: supId,
+                    user_id: authUserId,
+                    code: `PROV-${String(suppliers.length + 1).padStart(3, '0')}`,
+                    name: partyRaw,
+                    supplier_type: 'NO_FIJO',
+                    fixed_days: [],
+                    price_per_measure_json: { '60': 0.38, '65': 0.42, '70': 0.46 },
+                    price_per_color_json: {},
+                    default_price: 0.42,
+                    enabled_colors: items
+                      .map((i) => String(i.color || 'BLANCO').toUpperCase() as FlowerColorCode)
+                      .filter((c) => validColors.has(c)),
+                    phone_whatsapp: '',
+                    manager_name: msg.sender_name || partyRaw,
+                    notes: 'Creado automáticamente desde Telegram',
+                    is_active: true,
+                    updated_at: new Date().toISOString(),
+                  };
+                  setSuppliers((prev) => [...prev, newSup]);
+                }
+
+                const qMap: Partial<Record<FlowerColorCode, Partial<Record<StemMeasure, number>>>> = {};
+                let totalBch = 0;
+                for (const it of items) {
+                  const col = String(it.color || 'BLANCO').toUpperCase() as FlowerColorCode;
+                  if (!validColors.has(col)) continue;
+                  const m: StemMeasure =
+                    it.lengthCm === 60 ? '60' : it.lengthCm === 65 ? '65' : '70';
+                  const bch = Math.max(0, Math.round(Number(it.bunches) || 0));
+                  if (!bch) continue;
+                  qMap[col] = { ...(qMap[col] ?? {}), [m]: ((qMap[col] ?? {})[m] ?? 0) + bch };
+                  totalBch += bch;
+                }
+                if (totalBch === 0) return false;
+
+                const newLot: FlowerLotRecord = {
+                  id: `lot-tg-${Date.now()}`,
+                  user_id: authUserId,
+                  operation_date: targetDate,
+                  supplier_id: supId,
+                  is_additional: msg.kind === 'RESPUESTA_SI',
+                  quality_status: 'BUENO',
+                  quantities_by_measure_json: qMap,
+                  total_bunches: totalBch,
+                  estimated_amount_usd: Number((totalBch * 0.42).toFixed(2)),
+                  notes: `Telegram (${targetDate}): ${msg.parsed_json?.summary ?? msg.raw_text.slice(0, 80)}`,
+                  created_at: new Date().toISOString(),
+                  updated_at: new Date().toISOString(),
+                };
+                setLots((prev) => [...prev, newLot]);
+                notify(
+                  `Oferta de ${partyRaw} (${totalBch} bch para ${targetDate}) cargada en 2. Oferta de Proveedores.`,
+                  'success'
+                );
+                return true;
+              }
+              return false;
+            }}
+            onSendCoordinationToSuppliers={async (links: TelegramLinkRow[]) => {
+              const missingByColor = engineResult.colorBalances.filter((c) => c.balanceBunches < 0);
+              const bySupplier = new Map<string, { name: string; lines: string[]; offeredColors: Set<string> }>();
+              for (const alloc of engineResult.allocations) {
+                const key = alloc.supplierName.toUpperCase();
+                const entry = bySupplier.get(key) ?? {
+                  name: alloc.supplierName,
+                  lines: [],
+                  offeredColors: new Set<string>(),
+                };
+                entry.lines.push(`• ${alloc.color} ${alloc.measure}cm: ${alloc.assignedBunches} bonches`);
+                entry.offeredColors.add(alloc.color);
+                bySupplier.set(key, entry);
+              }
+              let sent = 0;
+              for (const link of links.filter((l) => l.contact_role === 'PROVEEDOR')) {
+                const label = (link.contact_name || link.chat_title || '').toUpperCase();
+                const matched = Array.from(bySupplier.values()).find(
+                  (s) => s.name.toUpperCase().includes(label) || label.includes(s.name.toUpperCase())
+                );
+                if (!matched) continue;
+                const relevantMissing = missingByColor.filter((m) => matched.offeredColors.has(m.color));
+                const askList = relevantMissing.length > 0 ? relevantMissing : missingByColor;
+                const parts = [
+                  `🌷 COORDINACIÓN ${company.companyName || 'FLORELI'} (${operationDate}) — ${matched.name}`,
+                  'Por favor traer esta flor ANTES DEL MEDIODÍA:',
+                  ...matched.lines,
+                ];
+                if (askList.length > 0) {
+                  parts.push(
+                    '',
+                    '❓ ¿Tendrás disponibilidad adicional de estos colores que nos faltan?',
+                    ...askList.map((m) => `• ${m.label}: faltan ${Math.abs(m.balanceBunches)} bch`),
+                    'Respóndeme SÍ (con la cantidad) o NO por este chat.'
+                  );
+                }
+                await sendTelegramMessage(parts.join('\n'), link.chat_id);
+                sent += 1;
+              }
+              return sent;
             }}
             onNotify={(msg) => notify(msg, 'success')}
           />

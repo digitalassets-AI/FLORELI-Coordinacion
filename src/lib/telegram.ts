@@ -36,10 +36,12 @@ export interface TelegramMessageRow {
   direction: 'in' | 'out';
   sender_name: string;
   raw_text: string;
-  kind: 'PEDIDO_CLIENTE' | 'OFERTA_PROVEEDOR' | 'OTRO';
+  kind: 'PEDIDO_CLIENTE' | 'OFERTA_PROVEEDOR' | 'RESPUESTA_SI' | 'RESPUESTA_NO' | 'OTRO';
+  target_date?: string;
   parsed_json: {
     kind?: string;
     partyName?: string;
+    targetDate?: string;
     summary?: string;
     items?: TelegramParsedItem[];
   } | null;
