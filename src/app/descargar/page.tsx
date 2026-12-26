@@ -1,8 +1,12 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabase/client';
-import { normalizeCode } from '@/lib/license';
+import { activateWithCode, normalizeCode } from '@/lib/license';
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+}
 
 const OWNER_PHONE_DISPLAY = '0969029183';
 const OWNER_WHATSAPP_URL =
@@ -10,11 +14,22 @@ const OWNER_WHATSAPP_URL =
   encodeURIComponent('Hola, quiero solicitar un código de activación para Floreli Coordinación.');
 
 export default function DescargarPage() {
-  // Sección 1: Ya tengo código -> descargar
+  // Sección 1: Ya tengo código -> activar y entrar directo
   const [code, setCode] = useState('');
-  const [downloads, setDownloads] = useState<{ customer_name?: string; win: string; mac: string } | null>(null);
+  const [activatedCustomer, setActivatedCustomer] = useState<string | null>(null);
+  const [downloads, setDownloads] = useState<{ win: string; mac: string } | null>(null);
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [codeError, setCodeError] = useState('');
   const [codeBusy, setCodeBusy] = useState(false);
+
+  useEffect(() => {
+    const handler = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+    window.addEventListener('beforeinstallprompt', handler);
+    return () => window.removeEventListener('beforeinstallprompt', handler);
+  }, []);
 
   // Sección 2: Solicitar código de activación
   const [companyName, setCompanyName] = useState('');
@@ -30,14 +45,25 @@ export default function DescargarPage() {
     e.preventDefault();
     setCodeBusy(true);
     setCodeError('');
+    setActivatedCustomer(null);
     setDownloads(null);
-    const { data, error } = await supabase.rpc('request_downloads', {
-      p_code: normalizeCode(code),
-      p_user_agent: navigator.userAgent,
-    });
-    setCodeBusy(false);
-    if (error) setCodeError(error.message);
-    else setDownloads(data as { customer_name?: string; win: string; mac: string });
+    try {
+      const clean = normalizeCode(code);
+      const { customer } = await activateWithCode(clean);
+      setActivatedCustomer(customer || 'Tu Finca');
+      const { data } = await supabase.rpc('request_downloads', {
+        p_code: clean,
+        p_user_agent: navigator.userAgent,
+      });
+      if (data) {
+        const d = data as { win?: string; mac?: string };
+        setDownloads({ win: d.win ?? '', mac: d.mac ?? '' });
+      }
+    } catch (err) {
+      setCodeError(err instanceof Error ? err.message : 'Código inválido, revocado o vencido.');
+    } finally {
+      setCodeBusy(false);
+    }
   };
 
   const sendRequest = async (e: React.FormEvent) => {
@@ -134,10 +160,10 @@ export default function DescargarPage() {
             <span className="inline-block text-xs font-bold uppercase tracking-wider text-teal-800 bg-teal-100 px-2.5 py-1 rounded-full mb-3">
               ¿Ya tienes tu código?
             </span>
-            <h2 className="text-2xl font-bold mb-1">Descargar Floreli Coordinación</h2>
+            <h2 className="text-2xl font-bold mb-1">Acceder a Floreli Coordinación</h2>
             <p className="text-sm text-slate-600 mb-5">
-              Ingresa el código de activación que te entregamos para descargar el instalador
-              oficial.
+              Ingresa tu código de activación para entrar al sistema en Windows, Mac o celular
+              (funciona con y sin internet).
             </p>
 
             <form onSubmit={validateCode} className="space-y-3">
@@ -148,46 +174,53 @@ export default function DescargarPage() {
                 className="w-full border border-slate-300 rounded-lg px-3 py-2.5 text-center font-mono tracking-wider text-lg bg-white"
               />
               {codeError && <p className="text-sm text-red-700 text-center">{codeError}</p>}
-              {!downloads && (
+              {!activatedCustomer && (
                 <button
                   type="submit"
                   disabled={codeBusy || code.length < 19}
                   className="w-full bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white font-semibold rounded-lg py-2.5 cursor-pointer"
                 >
-                  {codeBusy ? 'Verificando código…' : 'Validar código y obtener descarga'}
+                  {codeBusy ? 'Activando código…' : 'Activar y entrar al programa'}
                 </button>
               )}
-              {downloads && (
+              {activatedCustomer && (
                 <div className="space-y-2 pt-1">
                   <div className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg p-2.5 text-center font-medium">
-                    ✅ Código válido{downloads.customer_name ? ` — ${downloads.customer_name}` : ''}. Elige tu sistema:
+                    ✅ Licencia activada — <strong>{activatedCustomer}</strong>. Ya puedes ingresar directo sin volver a escribir el código.
                   </div>
-                  {downloads.win && (
-                    <a
-                      href={downloads.win}
-                      className="block text-center w-full bg-teal-700 hover:bg-teal-800 text-white font-semibold rounded-lg py-2.5"
-                    >
-                      Descargar para Windows (.exe)
-                    </a>
-                  )}
-                  {downloads.mac && (
-                    <a
-                      href={downloads.mac}
-                      className="block text-center w-full bg-slate-900 hover:bg-slate-800 text-white font-semibold rounded-lg py-2.5"
-                    >
-                      Descargar para Mac (.dmg)
-                    </a>
-                  )}
                   <a
                     href="/"
                     className="block text-center w-full bg-emerald-700 hover:bg-emerald-800 text-white font-semibold rounded-lg py-2.5"
                   >
-                    Abrir versión Web ahora mismo
+                    Entrar a Floreli Coordinación ahora
                   </a>
-                  {!downloads.win && !downloads.mac && (
-                    <p className="text-xs text-slate-500 text-center">
-                      Los instaladores de escritorio se publicarán pronto; mientras tanto ya puedes usar la versión Web arriba.
-                    </p>
+                  {installPrompt && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await installPrompt.prompt();
+                        setInstallPrompt(null);
+                      }}
+                      className="w-full bg-slate-900 hover:bg-slate-800 text-white font-semibold rounded-lg py-2.5 text-sm cursor-pointer"
+                    >
+                      Instalar ícono en mi PC (Windows / Mac)
+                    </button>
+                  )}
+                  {downloads?.win && (
+                    <a
+                      href={downloads.win}
+                      className="block text-center w-full border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-semibold rounded-lg py-2 text-sm"
+                    >
+                      Descargar instalador Windows (.exe)
+                    </a>
+                  )}
+                  {downloads?.mac && (
+                    <a
+                      href={downloads.mac}
+                      className="block text-center w-full border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-semibold rounded-lg py-2 text-sm"
+                    >
+                      Descargar instalador Mac (.dmg)
+                    </a>
                   )}
                 </div>
               )}
