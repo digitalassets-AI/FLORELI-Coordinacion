@@ -101,7 +101,8 @@ export default function AdminPage() {
   const [tgLinks, setTgLinks] = useState<TelegramLinkRow[]>([]);
   const [tgMsgs, setTgMsgs] = useState<TelegramMsgRow[]>([]);
   const [requests, setRequests] = useState<LicenseRequestRow[]>([]);
-  const [downloadUrl, setDownloadUrl] = useState('');
+  const [downloadUrlWin, setDownloadUrlWin] = useState('');
+  const [downloadUrlMac, setDownloadUrlMac] = useState('');
   const [msg, setMsg] = useState('');
   const [busyBackupId, setBusyBackupId] = useState<string | null>(null);
 
@@ -126,7 +127,10 @@ export default function AdminPage() {
       supabase.from('telegram_links').select('*').order('linked_at', { ascending: false }),
       supabase.from('telegram_messages').select('*').order('created_at', { ascending: false }).limit(100),
       supabase.from('license_requests').select('*').order('created_at', { ascending: false }).limit(200),
-      supabase.from('app_settings').select('value').eq('key', 'download_url').maybeSingle(),
+      supabase
+        .from('app_settings')
+        .select('key, value')
+        .in('key', ['download_url', 'download_url_win', 'download_url_mac']),
     ]);
     setLicenses((l.data as License[]) ?? []);
     setDevices((d.data as Device[]) ?? []);
@@ -135,7 +139,11 @@ export default function AdminPage() {
     setTgLinks((tgl.data as TelegramLinkRow[]) ?? []);
     setTgMsgs((tgm.data as TelegramMsgRow[]) ?? []);
     setRequests((rq.data as LicenseRequestRow[]) ?? []);
-    setDownloadUrl((s.data as { value: string } | null)?.value ?? '');
+    const settingsMap = Object.fromEntries(
+      ((s.data as Array<{ key: string; value: string }> | null) ?? []).map((x) => [x.key, x.value])
+    );
+    setDownloadUrlWin(settingsMap.download_url_win ?? '');
+    setDownloadUrlMac(settingsMap.download_url_mac || settingsMap.download_url || '');
   }, []);
 
   const checkAdmin = useCallback(async () => {
@@ -281,10 +289,13 @@ export default function AdminPage() {
   };
 
   const saveUrl = async () => {
-    const { error } = await supabase
-      .from('app_settings')
-      .upsert({ key: 'download_url', value: downloadUrl.trim(), updated_at: new Date().toISOString() });
-    flash(error ? `Error: ${error.message}` : 'Enlace de descarga guardado.');
+    const now = new Date().toISOString();
+    const { error } = await supabase.from('app_settings').upsert([
+      { key: 'download_url_win', value: downloadUrlWin.trim(), updated_at: now },
+      { key: 'download_url_mac', value: downloadUrlMac.trim(), updated_at: now },
+      { key: 'download_url', value: downloadUrlMac.trim() || downloadUrlWin.trim(), updated_at: now },
+    ]);
+    flash(error ? `Error: ${error.message}` : 'Enlaces de descarga (Windows y Mac) guardados.');
   };
 
   const byId = Object.fromEntries(licenses.map((l) => [l.id, l]));
@@ -711,14 +722,35 @@ export default function AdminPage() {
         )}
 
         {tab === 'config' && (
-          <div className={`${card} space-y-3 max-w-2xl`}>
-            <label className="text-sm font-semibold">Enlace de descarga del instalador
-              <input className={`${input} mt-1 font-normal`} placeholder="https://…/Floreli-Coordinacion-Setup.dmg" value={downloadUrl} onChange={(e) => setDownloadUrl(e.target.value)} />
-            </label>
+          <div className={`${card} space-y-4 max-w-2xl`}>
+            <div>
+              <label className="text-sm font-semibold block">
+                Enlace de descarga para Windows (.exe / .msi)
+                <input
+                  className={`${input} mt-1 font-normal`}
+                  placeholder="https://github.com/.../Floreli-Coordinacion_1.0.0_x64-setup.exe"
+                  value={downloadUrlWin}
+                  onChange={(e) => setDownloadUrlWin(e.target.value)}
+                />
+              </label>
+            </div>
+            <div>
+              <label className="text-sm font-semibold block">
+                Enlace de descarga para Mac (.dmg)
+                <input
+                  className={`${input} mt-1 font-normal`}
+                  placeholder="https://github.com/.../Floreli-Coordinacion_1.0.0.dmg"
+                  value={downloadUrlMac}
+                  onChange={(e) => setDownloadUrlMac(e.target.value)}
+                />
+              </label>
+            </div>
             <p className="text-xs text-slate-500">
-              Súbelo a GitHub Releases, Google Drive o Supabase Storage y pega aquí el enlace directo. Solo se entrega a quien valide un código.
+              Compila ambos instaladores automáticamente desde GitHub → Actions →{' '}
+              <strong>Compilar Instaladores (Windows y Mac)</strong>, publica el Release y pega aquí
+              los dos enlaces directos. Solo se entregan a quien valide un código.
             </p>
-            <button className={btn} onClick={saveUrl}>Guardar</button>
+            <button className={btn} onClick={saveUrl}>Guardar enlaces</button>
           </div>
         )}
       </div>

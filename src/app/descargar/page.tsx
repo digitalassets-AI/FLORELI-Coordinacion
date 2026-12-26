@@ -12,7 +12,7 @@ const OWNER_WHATSAPP_URL =
 export default function DescargarPage() {
   // Sección 1: Ya tengo código -> descargar
   const [code, setCode] = useState('');
-  const [url, setUrl] = useState('');
+  const [downloads, setDownloads] = useState<{ customer_name?: string; win: string; mac: string } | null>(null);
   const [codeError, setCodeError] = useState('');
   const [codeBusy, setCodeBusy] = useState(false);
 
@@ -30,14 +30,14 @@ export default function DescargarPage() {
     e.preventDefault();
     setCodeBusy(true);
     setCodeError('');
-    setUrl('');
-    const { data, error } = await supabase.rpc('request_download', {
+    setDownloads(null);
+    const { data, error } = await supabase.rpc('request_downloads', {
       p_code: normalizeCode(code),
       p_user_agent: navigator.userAgent,
     });
     setCodeBusy(false);
     if (error) setCodeError(error.message);
-    else setUrl(data as string);
+    else setDownloads(data as { customer_name?: string; win: string; mac: string });
   };
 
   const sendRequest = async (e: React.FormEvent) => {
@@ -148,7 +148,7 @@ export default function DescargarPage() {
                 className="w-full border border-slate-300 rounded-lg px-3 py-2.5 text-center font-mono tracking-wider text-lg bg-white"
               />
               {codeError && <p className="text-sm text-red-700 text-center">{codeError}</p>}
-              {!url && (
+              {!downloads && (
                 <button
                   type="submit"
                   disabled={codeBusy || code.length < 19}
@@ -157,13 +157,39 @@ export default function DescargarPage() {
                   {codeBusy ? 'Verificando código…' : 'Validar código y obtener descarga'}
                 </button>
               )}
-              {url && (
-                <a
-                  href={url}
-                  className="block text-center w-full bg-emerald-700 hover:bg-emerald-800 text-white font-semibold rounded-lg py-2.5"
-                >
-                  Descargar instalador ahora
-                </a>
+              {downloads && (
+                <div className="space-y-2 pt-1">
+                  <div className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg p-2.5 text-center font-medium">
+                    ✅ Código válido{downloads.customer_name ? ` — ${downloads.customer_name}` : ''}. Elige tu sistema:
+                  </div>
+                  {downloads.win && (
+                    <a
+                      href={downloads.win}
+                      className="block text-center w-full bg-teal-700 hover:bg-teal-800 text-white font-semibold rounded-lg py-2.5"
+                    >
+                      Descargar para Windows (.exe)
+                    </a>
+                  )}
+                  {downloads.mac && (
+                    <a
+                      href={downloads.mac}
+                      className="block text-center w-full bg-slate-900 hover:bg-slate-800 text-white font-semibold rounded-lg py-2.5"
+                    >
+                      Descargar para Mac (.dmg)
+                    </a>
+                  )}
+                  <a
+                    href="/"
+                    className="block text-center w-full bg-emerald-700 hover:bg-emerald-800 text-white font-semibold rounded-lg py-2.5"
+                  >
+                    Abrir versión Web ahora mismo
+                  </a>
+                  {!downloads.win && !downloads.mac && (
+                    <p className="text-xs text-slate-500 text-center">
+                      Los instaladores de escritorio se publicarán pronto; mientras tanto ya puedes usar la versión Web arriba.
+                    </p>
+                  )}
+                </div>
               )}
             </form>
           </div>
