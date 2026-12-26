@@ -90,6 +90,7 @@ export default function AdminPage() {
   const [phase, setPhase] = useState<'loading' | 'login' | 'denied' | 'ok'>('loading');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [loginError, setLoginError] = useState('');
   const [tab, setTab] = useState<Tab>('resumen');
 
@@ -154,7 +155,10 @@ export default function AdminPage() {
   const login = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError('');
-    const { error } = await supabase.auth.signInWithPassword({ email, password });
+    const { error } = await supabase.auth.signInWithPassword({
+      email: email.trim(),
+      password,
+    });
     if (error) setLoginError(error.message);
     else void checkAdmin();
   };
@@ -304,7 +308,23 @@ export default function AdminPage() {
             </p>
           )}
           <input className={input} type="email" placeholder="Correo" value={email} onChange={(e) => setEmail(e.target.value)} required />
-          <input className={input} type="password" placeholder="Contraseña" value={password} onChange={(e) => setPassword(e.target.value)} required />
+          <div className="relative">
+            <input
+              className={`${input} pr-16`}
+              type={showPassword ? 'text' : 'password'}
+              placeholder="Contraseña"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              required
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassword((v) => !v)}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs text-slate-600 underline"
+            >
+              {showPassword ? 'Ocultar' : 'Ver'}
+            </button>
+          </div>
           {loginError && <p className="text-sm text-red-700">{loginError}</p>}
           <button className={`${btn} w-full`} type="submit">Entrar</button>
         </form>
