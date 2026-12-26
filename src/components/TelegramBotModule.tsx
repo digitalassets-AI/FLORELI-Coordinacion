@@ -75,12 +75,17 @@ export default function TelegramBotModule({
           (m) =>
             m.direction === 'in' &&
             m.status === 'pending' &&
-            (m.kind === 'PEDIDO_CLIENTE' || m.kind === 'OFERTA_PROVEEDOR' || m.kind === 'RESPUESTA_SI') &&
-            (m.parsed_json?.items?.length ?? 0) > 0
+            (m.kind === 'AGREGAR_CLIENTE' ||
+              m.kind === 'AGREGAR_PROVEEDOR' ||
+              ((m.kind === 'PEDIDO_CLIENTE' ||
+                m.kind === 'OFERTA_PROVEEDOR' ||
+                m.kind === 'RESPUESTA_SI' ||
+                m.kind === 'AGREGAR_EXTRA_PROVEEDOR') &&
+                (m.parsed_json?.items?.length ?? 0) > 0))
         );
         for (const msg of pending) {
-          const ok = await onApplyMessageToErp(msg);
-          if (ok) await updateTelegramMessageStatus(msg.id, 'applied');
+          await updateTelegramMessageStatus(msg.id, 'applied');
+          await onApplyMessageToErp(msg);
         }
         if (pending.length > 0) void refreshAll();
       } catch {
@@ -320,7 +325,7 @@ export default function TelegramBotModule({
                       className="border border-slate-300 rounded px-2 py-1 text-xs bg-white"
                     >
                       <option value="PROVEEDOR">Proveedor (envía ofertas)</option>
-                      <option value="OWNER">Jefe de Pedidos (ordena y recibe informes)</option>
+                      <option value="OWNER">Controlador / Jefe (ordena, añade y recibe informes)</option>
                       <option value="CLIENTE">Cliente</option>
                       <option value="PENDIENTE">Sin asignar</option>
                     </select>

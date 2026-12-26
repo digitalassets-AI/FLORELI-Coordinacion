@@ -42,7 +42,7 @@ import {
 } from '../lib/supabase/client';
 import { subscribeToFlorCoordRealtime } from '../lib/supabase/realtime';
 import { formatBytes, uploadCompanyBackup } from '../lib/backup';
-import { getStoredCustomer } from '../lib/license';
+import { getStoredCode, getStoredCustomer } from '../lib/license';
 import {
   sendTelegramMessage,
   syncCoordinationSnapshot,
@@ -159,8 +159,11 @@ export default function FlorCoordDesktopApp() {
   const [operationDate, setOperationDate] = useState<string>(todayIsoDate);
   const [appRole, setAppRole] = useState<AppRole>('admin');
 
-  // Autenticación por Finca (Supabase Auth + Modo Prueba)
-  const [authUserId, setAuthUserId] = useState<string>(DEMO_USER_ID);
+  // Autenticación por Finca (aislada por código de licencia si está activada)
+  const [authUserId, setAuthUserId] = useState<string>(() => {
+    const code = typeof window !== 'undefined' ? getStoredCode() : null;
+    return code ? `license_${code}` : DEMO_USER_ID;
+  });
   const [operatorEmail, setOperatorEmail] = useState<string>('modo-prueba@floreli.ec');
   const [isAuthenticatedFinca, setIsAuthenticatedFinca] = useState<boolean>(false);
   const [showAuthModal, setShowAuthModal] = useState<boolean>(false);
@@ -191,12 +194,11 @@ export default function FlorCoordDesktopApp() {
     };
   });
 
-  // Estado reactivo global (100% en BONCHES)
-  const [customers, setCustomers] = useState<CustomerRecord[]>(INITIAL_CUSTOMERS);
-  const [suppliers, setSuppliers] = useState<SupplierRecord[]>(INITIAL_SUPPLIERS);
-  const [lots, setLots] = useState<FlowerLotRecord[]>(INITIAL_LOTS);
-  const [verifications, setVerifications] =
-    useState<PhysicalVerificationRecord[]>(INITIAL_VERIFICATIONS);
+  // Estado reactivo global (inicia limpio sin datos demo; cada finca agrega sus propios clientes y proveedores)
+  const [customers, setCustomers] = useState<CustomerRecord[]>([]);
+  const [suppliers, setSuppliers] = useState<SupplierRecord[]>([]);
+  const [lots, setLots] = useState<FlowerLotRecord[]>([]);
+  const [verifications, setVerifications] = useState<PhysicalVerificationRecord[]>([]);
   const [specialPeriods, setSpecialPeriods] =
     useState<SpecialPricePeriodRecord[]>(INITIAL_PRICE_PERIODS);
   const [boxPresets, setBoxPresets] = useState<BoxTypePreset[]>(DEFAULT_BOX_PRESETS);
@@ -3738,24 +3740,115 @@ export default function FlorCoordDesktopApp() {
               notify('Configuración de tu finca guardada correctamente.', 'success');
             }}
             onApplyTelegramMessage={async (msg: TelegramMessageRow) => {
+              // Evitar duplicados por ID de mensaje (incluso si se pulsa o sincroniza 2 veces)
+              const appliedKey = `florcoord_applied_tg_ids_${authUserId}`;
+              const appliedIds: string[] = (() => {
+                try {
+                  return JSON.parse(localStorage.getItem(appliedKey) || '[]');
+                } catch {
+                  return [];
+                }
+              })();
+              if (appliedIds.includes(msg.id)) return true;
+              localStorage.setItem(appliedKey, JSON.stringify([...appliedIds.slice(-300), msg.id]));
+
+              const norm = (s: string) =>
+                s
+                  .toUpperCase()
+                  .normalize('NFD')
+                  .replace(/[\u0300-\u036f]/g, '')
+                  .replace(/\b(SENORA|SRA\.?|DON|DOÑA|FINCA)\b/g, '')
+                  .replace(/\s+/g, ' ')
+                  .trim();
+
               const items = msg.parsed_json?.items ?? [];
-              if (items.length === 0) return false;
               const targetDate = msg.target_date || msg.parsed_json?.targetDate || operationDate;
               const partyRaw = (msg.parsed_json?.partyName || msg.sender_name || 'TELEGRAM')
                 .trim()
                 .toUpperCase();
+              const partyNorm = norm(partyRaw);
               const validColors = new Set<FlowerColorCode>([
                 'BLANCO', 'MORADO', 'LAVENDER', 'FUXIA', 'ROSADO', 'AMARILLO',
                 'APRICO', 'REDISH', 'RUBI', 'BEBE', 'MAUVE', 'BICOLOR', 'ASSORTED', 'MOLUCELLAS',
               ]);
 
+              // Comando: AGREGAR_CLIENTE (sin duplicar)
+              if (msg.kind === 'AGREGAR_CLIENTE') {
+                const exists = customers.some((c) => {
+                  const cn = norm(c.name);
+                  return cn === partyNorm || cn.includes(partyNorm) || partyNorm.includes(cn);
+                });
+                if (exists) {
+                  notify(`El cliente ${partyRaw} ya existe (no se duplicó).`, 'info');
+                  return true;
+                }
+                setCustomers((prev) => [
+                  ...prev,
+                  {
+                    id: `cust-tg-${Date.now()}`,
+                    user_id: authUserId,
+                    code: `CLI-${String(prev.length + 1).padStart(3, '0')}`,
+                    name: partyRaw,
+                    order_status: 'PROGRAMADO',
+                    is_today_order: false,
+                    is_fixed_order: false,
+                    fixed_days: [],
+                    box_type_id: boxPresets[0]?.id ?? 'HB',
+                    bunches_per_box: 18,
+                    preferred_measure: '70',
+                    presentation: 'EMPAPELADO_PAPEL_CAPUCHON',
+                    demand_by_color_bunches: {},
+                    packing_notes: 'Creado por orden en Telegram',
+                    priority_level: prev.length + 1,
+                    updated_at: new Date().toISOString(),
+                  },
+                ]);
+                notify(`Cliente ${partyRaw} agregado desde Telegram.`, 'success');
+                return true;
+              }
+
+              // Comando: AGREGAR_PROVEEDOR (sin duplicar)
+              if (msg.kind === 'AGREGAR_PROVEEDOR') {
+                const exists = suppliers.some((s) => {
+                  const sn = norm(s.name);
+                  return sn === partyNorm || sn.includes(partyNorm) || partyNorm.includes(sn);
+                });
+                if (exists) {
+                  notify(`El proveedor ${partyRaw} ya existe (no se duplicó).`, 'info');
+                  return true;
+                }
+                setSuppliers((prev) => [
+                  ...prev,
+                  {
+                    id: `sup-tg-${Date.now()}`,
+                    user_id: authUserId,
+                    code: `PROV-${String(prev.length + 1).padStart(3, '0')}`,
+                    name: partyRaw,
+                    supplier_type: 'NO_FIJO',
+                    fixed_days: [],
+                    price_per_measure_json: { '60': 0.38, '65': 0.42, '70': 0.46 },
+                    price_per_color_json: {},
+                    default_price: 0.42,
+                    enabled_colors: ['BLANCO', 'MORADO', 'FUXIA', 'ROSADO'],
+                    phone_whatsapp: '',
+                    manager_name: partyRaw,
+                    notes: 'Creado por orden en Telegram',
+                    is_active: true,
+                    updated_at: new Date().toISOString(),
+                  },
+                ]);
+                notify(`Proveedor ${partyRaw} agregado desde Telegram.`, 'success');
+                return true;
+              }
+
+              if (items.length === 0) return false;
+
               if (msg.kind === 'PEDIDO_CLIENTE') {
                 setCustomers((prev) => {
-                  const idx = prev.findIndex(
-                    (c) =>
-                      c.name.toUpperCase().includes(partyRaw) ||
-                      partyRaw.includes(c.name.toUpperCase())
-                  );
+                  const idx = prev.findIndex((c) => {
+                    const cn = norm(c.name);
+                    return cn === partyNorm || cn.includes(partyNorm) || partyNorm.includes(cn);
+                  });
                   const isToday = targetDate === operationDate;
                   if (idx >= 0) {
                     const next = [...prev];
@@ -3802,13 +3895,16 @@ export default function FlorCoordDesktopApp() {
                 return true;
               }
 
-              if (msg.kind === 'OFERTA_PROVEEDOR' || msg.kind === 'RESPUESTA_SI') {
+              if (
+                msg.kind === 'OFERTA_PROVEEDOR' ||
+                msg.kind === 'RESPUESTA_SI' ||
+                msg.kind === 'AGREGAR_EXTRA_PROVEEDOR'
+              ) {
                 let supId = '';
-                const existingSup = suppliers.find(
-                  (s) =>
-                    s.name.toUpperCase().includes(partyRaw) ||
-                    partyRaw.includes(s.name.toUpperCase())
-                );
+                const existingSup = suppliers.find((s) => {
+                  const sn = norm(s.name);
+                  return sn === partyNorm || sn.includes(partyNorm) || partyNorm.includes(sn);
+                });
                 if (existingSup) {
                   supId = existingSup.id;
                 } else {
@@ -3849,23 +3945,25 @@ export default function FlorCoordDesktopApp() {
                 }
                 if (totalBch === 0) return false;
 
+                const isExtra =
+                  msg.kind === 'RESPUESTA_SI' || msg.kind === 'AGREGAR_EXTRA_PROVEEDOR';
                 const newLot: FlowerLotRecord = {
                   id: `lot-tg-${Date.now()}`,
                   user_id: authUserId,
                   operation_date: targetDate,
                   supplier_id: supId,
-                  is_additional: msg.kind === 'RESPUESTA_SI',
+                  is_additional: isExtra,
                   quality_status: 'BUENO',
                   quantities_by_measure_json: qMap,
                   total_bunches: totalBch,
                   estimated_amount_usd: Number((totalBch * 0.42).toFixed(2)),
-                  notes: `Telegram (${targetDate}): ${msg.parsed_json?.summary ?? msg.raw_text.slice(0, 80)}`,
+                  notes: `${isExtra ? 'EXTRA ' : ''}Telegram (${targetDate}): ${msg.parsed_json?.summary ?? msg.raw_text.slice(0, 80)}`,
                   created_at: new Date().toISOString(),
                   updated_at: new Date().toISOString(),
                 };
                 setLots((prev) => [...prev, newLot]);
                 notify(
-                  `Oferta de ${partyRaw} (${totalBch} bch para ${targetDate}) cargada en 2. Oferta de Proveedores.`,
+                  `${isExtra ? 'Extra' : 'Oferta'} de ${partyRaw} (${totalBch} bch para ${targetDate}) cargada en 2. Oferta de Proveedores.`,
                   'success'
                 );
                 return true;

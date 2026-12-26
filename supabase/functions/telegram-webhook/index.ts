@@ -1,11 +1,13 @@
-// Supabase Edge Function: telegram-webhook (v4)
+// Supabase Edge Function: telegram-webhook (v5)
 // - Bot propio por empresa (?bot=<id>&secret=<secret>)
-// - Detecta fecha exacta (HOY vs MAÑANA en hora Ecuador UTC-5)
-// - Detecta respuestas SÍ / NO de proveedores ante preguntas de colores faltantes
-// - Regla por rol:
-//     * OWNER (Jefe de pedidos): informes en vivo (/estado, "que falta") u órdenes de clientes
-//     * Demás chats: PROVEEDOR (ofertas o respuestas SÍ/NO)
-// - Gemini usa los 12 colores exactos y cajas de Floreli Coordinación.
+// - Varios números autorizados (contact_role = 'OWNER') pueden controlar el bot:
+//     * Pedir informe (/estado, "que falta", "como vamos")
+//     * "añade este proveedor <Nombre>" -> AGREGAR_PROVEEDOR
+//     * "añade este cliente <Nombre>" -> AGREGAR_CLIENTE
+//     * "añade extra 10 bl de la señora <Nombre>" -> AGREGAR_EXTRA_PROVEEDOR
+//     * Órdenes de clientes -> PEDIDO_CLIENTE
+// - Todos los demás chats son PROVEEDOR (OFERTA_PROVEEDOR / RESPUESTA_SI / RESPUESTA_NO)
+// - Detecta HOY vs MAÑANA (hora Ecuador UTC-5) y los 12 colores exactos.
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
@@ -33,12 +35,20 @@ function getEcuadorDates(): { today: string; tomorrow: string } {
   return { today, tomorrow: tom };
 }
 
-type MsgKind = 'PEDIDO_CLIENTE' | 'OFERTA_PROVEEDOR' | 'RESPUESTA_SI' | 'RESPUESTA_NO' | 'OTRO';
+type MsgKind =
+  | 'PEDIDO_CLIENTE'
+  | 'OFERTA_PROVEEDOR'
+  | 'RESPUESTA_SI'
+  | 'RESPUESTA_NO'
+  | 'AGREGAR_CLIENTE'
+  | 'AGREGAR_PROVEEDOR'
+  | 'AGREGAR_EXTRA_PROVEEDOR'
+  | 'OTRO';
 
 interface ParsedMessage {
   kind: MsgKind;
   partyName: string;
-  targetDate: string; // YYYY-MM-DD
+  targetDate: string;
   summary: string;
   items: Array<{
     variety: string;
@@ -80,7 +90,11 @@ async function parseWithGemini(
   }
 
   const roleHint = isOwner
-    ? 'Este mensaje viene del JEFE DE PEDIDOS: clasifícalo como "PEDIDO_CLIENTE".'
+    ? `Este mensaje viene de un CONTROLADOR / JEFE AUTORIZADO. Elige el "kind" exacto:
+- Si pide crear/añadir un nuevo proveedor (ej. "añade este proveedor Finca San Juan", "agrega proveedor señora María") -> "AGREGAR_PROVEEDOR" (partyName = nombre del proveedor).
+- Si pide crear/añadir un nuevo cliente (ej. "añade este cliente Jet Fresh", "agrega cliente Flora Export") -> "AGREGAR_CLIENTE" (partyName = nombre del cliente).
+- Si pide añadir flor EXTRA o adicional de un proveedor / señora (ej. "añade extra 10 bl de la señora María", "agrega 15 morado extra de don Carlos") -> "AGREGAR_EXTRA_PROVEEDOR" (partyName = nombre de la señora/proveedor, items = las flores extra).
+- Si envía un pedido de un cliente -> "PEDIDO_CLIENTE" (partyName = nombre del cliente, items = las flores pedidas).`
     : `Este mensaje viene del PROVEEDOR "${senderName}":
 - Si ofrece flor normalmente -> "OFERTA_PROVEEDOR".
 - Si responde afirmativamente a un pedido extra (ej. "sí tengo 10 blanco más", "claro te mando 5 morado") -> "RESPUESTA_SI" (incluye las cantidades extra en items).
@@ -91,11 +105,10 @@ Fecha de HOY: ${today}. Fecha de MAÑANA: ${tomorrow}.
 ${roleHint}
 
 Reglas:
-- Si el mensaje dice "para mañana", "mañana tengo", "mañana necesito" -> targetDate = "${tomorrow}". Si no menciona otro día -> targetDate = "${today}".
-- Colores válidos EXACTOS (mapea cualquier sinónimo o error de escritura a uno de estos 12):
+- Si dice "para mañana" / "mañana tengo" -> targetDate = "${tomorrow}". Si no -> targetDate = "${today}".
+- Colores válidos EXACTOS (mapea abreviaturas como "bl"->"BLANCO", "mor"->"MORADO", "fux/fucsia"->"FUXIA", "lav/lila"->"LAVENDER", "ros"->"ROSADO", "ama"->"AMARILLO", "apr"->"APRICO", "red/rojo"->"REDISH", "rub"->"RUBI", "bb/bebe"->"BEBE", "mau"->"MAUVE", "bic"->"BICOLOR"):
   BLANCO, MORADO, LAVENDER, FUXIA, ROSADO, AMARILLO, APRICO, REDISH, RUBI, BEBE, MAUVE, BICOLOR
-  ("blando"->"BLANCO", "fucsia"->"FUXIA", "lila/lavanda"->"LAVENDER", "apricot/durazno"->"APRICO", "rojo"->"REDISH").
-- Conversiones a BONCHES (devuelve siempre "bunches" en bonches totales):
+- Conversiones a BONCHES ("bunches" siempre en bonches totales):
   * 1 HB / media caja / tabaco = 18 bonches
   * 1 QB / cuarto = 12 bonches
   * 1 octavo = 8 bonches
@@ -103,12 +116,12 @@ Reglas:
 
 Devuelve JSON estricto:
 {
-  "kind": "PEDIDO_CLIENTE" | "OFERTA_PROVEEDOR" | "RESPUESTA_SI" | "RESPUESTA_NO" | "OTRO",
-  "partyName": "nombre del cliente (si es pedido) o proveedor (si es oferta/respuesta)",
+  "kind": "PEDIDO_CLIENTE" | "OFERTA_PROVEEDOR" | "RESPUESTA_SI" | "RESPUESTA_NO" | "AGREGAR_CLIENTE" | "AGREGAR_PROVEEDOR" | "AGREGAR_EXTRA_PROVEEDOR" | "OTRO",
+  "partyName": "nombre limpio del cliente o proveedor/señora",
   "targetDate": "${today}",
   "summary": "resumen corto en español (1 línea)",
   "items": [
-    { "variety": "ROSAS", "color": "BLANCO", "lengthCm": 70, "bunches": 24, "boxes": 2, "priceUsd": 0 }
+    { "variety": "ROSAS", "color": "BLANCO", "lengthCm": 70, "bunches": 10 }
   ]
 }
 Solo devuelve el JSON, sin texto extra.
@@ -137,19 +150,20 @@ Mensaje:
   const text = data?.candidates?.[0]?.content?.parts?.[0]?.text ?? '{}';
   const parsed = JSON.parse(text) as Partial<ParsedMessage>;
 
-  const validKinds: MsgKind[] = [
+  const ownerKinds: MsgKind[] = [
     'PEDIDO_CLIENTE',
-    'OFERTA_PROVEEDOR',
-    'RESPUESTA_SI',
-    'RESPUESTA_NO',
+    'AGREGAR_CLIENTE',
+    'AGREGAR_PROVEEDOR',
+    'AGREGAR_EXTRA_PROVEEDOR',
     'OTRO',
   ];
-  let kind: MsgKind = validKinds.includes(parsed.kind as MsgKind)
+  const supplierKinds: MsgKind[] = ['OFERTA_PROVEEDOR', 'RESPUESTA_SI', 'RESPUESTA_NO', 'OTRO'];
+  const allowed = isOwner ? ownerKinds : supplierKinds;
+  const kind: MsgKind = allowed.includes(parsed.kind as MsgKind)
     ? (parsed.kind as MsgKind)
     : isOwner
     ? 'PEDIDO_CLIENTE'
     : 'OFERTA_PROVEEDOR';
-  if (isOwner) kind = 'PEDIDO_CLIENTE';
 
   const targetDate =
     typeof parsed.targetDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(parsed.targetDate)
@@ -158,7 +172,7 @@ Mensaje:
 
   return {
     kind,
-    partyName: String(parsed.partyName || senderName),
+    partyName: String(parsed.partyName || senderName).trim(),
     targetDate,
     summary: String(parsed.summary || 'Mensaje recibido'),
     items: Array.isArray(parsed.items)
@@ -246,7 +260,7 @@ Deno.serve(async (req) => {
         await sendTelegram(
           botToken,
           chatId,
-          '¡Hola! Estás conectado al bot de Floreli Coordinación.\n\n• Si eres proveedor, envía directamente tu oferta de flor (indica si es para hoy o para mañana).\n• Si eres el jefe de pedidos, escribe /estado o "¿qué falta?" para ver el informe en vivo.'
+          '¡Hola! Estás conectado al bot de Floreli Coordinación.\n\n• Proveedores: envíen su oferta de flor (indiquen si es para hoy o mañana).\n• Controladores autorizados: pueden pedir /estado, enviar pedidos, o escribir "añade este proveedor...", "añade este cliente..." o "añade extra 10 bl de...".'
         );
         return new Response('OK', { status: 200 });
       }
@@ -306,7 +320,6 @@ Deno.serve(async (req) => {
       contactName = String(link.contact_name || senderName);
     }
 
-    // Jefe pidiendo estado
     if (contactRole === 'OWNER' && isStatusQuery(rawText)) {
       const { data: snap } = await supabase
         .from('coordination_snapshots')
@@ -367,7 +380,7 @@ Deno.serve(async (req) => {
     });
 
     const isTomorrow = parsed.targetDate === tomorrow;
-    const dateNote = isTomorrow ? ` (programado para MAÑANA ${parsed.targetDate})` : '';
+    const dateNote = isTomorrow ? ` (para MAÑANA ${parsed.targetDate})` : '';
     const itemsPreview =
       parsed.items.length > 0
         ? '\n' +
@@ -380,6 +393,12 @@ Deno.serve(async (req) => {
     let replyText = '';
     if (status === 'error') {
       replyText = '📩 Mensaje guardado (la IA no pudo analizarlo en este momento).';
+    } else if (parsed.kind === 'AGREGAR_CLIENTE') {
+      replyText = `✅ Orden recibida: agregar cliente "${parsed.partyName}" (si ya existe, no se duplicará).`;
+    } else if (parsed.kind === 'AGREGAR_PROVEEDOR') {
+      replyText = `✅ Orden recibida: agregar proveedor "${parsed.partyName}" (si ya existe, no se duplicará).`;
+    } else if (parsed.kind === 'AGREGAR_EXTRA_PROVEEDOR') {
+      replyText = `✅ Extra registrado para "${parsed.partyName}"${dateNote}:${itemsPreview}`;
     } else if (parsed.kind === 'RESPUESTA_NO') {
       replyText = `👍 Entendido ${contactName}, gracias por avisar. Mantenemos solo lo ya coordinado.`;
     } else if (parsed.kind === 'RESPUESTA_SI') {
