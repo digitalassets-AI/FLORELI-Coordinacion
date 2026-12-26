@@ -42,6 +42,7 @@ import {
 } from '../lib/supabase/client';
 import { subscribeToFlorCoordRealtime } from '../lib/supabase/realtime';
 import { formatBytes, uploadCompanyBackup } from '../lib/backup';
+import { getStoredCustomer } from '../lib/license';
 import {
   ensureAuthenticatedFincaProfile,
   fetchFincaWorkspaceFromSupabase,
@@ -171,13 +172,17 @@ export default function FlorCoordDesktopApp() {
   const [lastSyncTime, setLastSyncTime] = useState<string>('Sincronizado local + Realtime listo');
   const [isSavingDb, setIsSavingDb] = useState<boolean>(false);
 
-  // Datos institucionales de la Finca activa
-  const [company, setCompany] = useState<CompanyConfig>({
-    companyName: 'FINCA EMILIA FLOWER',
-    ownerName: 'ING. COORDINACIÓN GENERAL',
-    ruc: '1792847102001',
-    phone: '+593 99 123 4567',
-    location: 'Cayambe - Tabacundo, Pichincha, Ecuador',
+  // Datos institucionales de la Finca activa (usa el nombre de la licencia activada si existe)
+  const [company, setCompany] = useState<CompanyConfig>(() => {
+    const licensed =
+      typeof window !== 'undefined' ? getStoredCustomer().trim().toUpperCase() : '';
+    return {
+      companyName: licensed || 'FLORELI COORDINACIÓN',
+      ownerName: 'ING. COORDINACIÓN GENERAL',
+      ruc: '1792847102001',
+      phone: '+593 99 123 4567',
+      location: 'Cayambe - Tabacundo, Pichincha, Ecuador',
+    };
   });
 
   // Estado reactivo global (100% en BONCHES)
@@ -323,13 +328,15 @@ export default function FlorCoordDesktopApp() {
       if (idbRecord) {
         if (idbRecord.company) {
           const rawCompName = String(idbRecord.company.companyName ?? '').trim();
+          const licensedName = getStoredCustomer().trim().toUpperCase();
           setCompany({
             ...idbRecord.company,
             companyName:
               !rawCompName ||
               rawCompName === 'FLORELI COORDINACIÓN (MODO DEMO)' ||
-              rawCompName === 'MI FINCA EXPORT S.A.'
-                ? 'FINCA EMILIA FLOWER'
+              rawCompName === 'MI FINCA EXPORT S.A.' ||
+              rawCompName === 'FINCA EMILIA FLOWER'
+                ? licensedName || 'FLORELI COORDINACIÓN'
                 : rawCompName,
           });
         }
@@ -349,13 +356,15 @@ export default function FlorCoordDesktopApp() {
             const parsed = JSON.parse(saved);
             if (parsed.company) {
               const rawCompName = String(parsed.company.companyName ?? '').trim();
+              const licensedName = getStoredCustomer().trim().toUpperCase();
               setCompany({
                 ...parsed.company,
                 companyName:
                   !rawCompName ||
                   rawCompName === 'FLORELI COORDINACIÓN (MODO DEMO)' ||
-                  rawCompName === 'MI FINCA EXPORT S.A.'
-                    ? 'FINCA EMILIA FLOWER'
+                  rawCompName === 'MI FINCA EXPORT S.A.' ||
+                  rawCompName === 'FINCA EMILIA FLOWER'
+                    ? licensedName || 'FLORELI COORDINACIÓN'
                     : rawCompName,
               });
             }
@@ -1972,55 +1981,16 @@ export default function FlorCoordDesktopApp() {
 
           {/* Controles esenciales: Estado BD Sin Internet / Online + Fecha + Autenticación */}
           <div className="flex flex-wrap items-center gap-2">
-            <span
-              className={`px-2.5 py-1 rounded-lg text-xs font-bold flex items-center gap-1 border ${
-                isBrowserOnline
-                  ? 'bg-[#DCFCE7] text-[#166534] border-[#86EFAC]'
-                  : 'bg-[#FEF3C7] text-[#92400E] border-[#FCD34D]'
-              }`}
-              title="Todo se guarda en la Base de Datos Local del navegador (funciona sin internet) y se sincroniza al volver la conexión"
-            >
-              {isBrowserOnline ? (
-                <>
-                  <Wifi className="w-3.5 h-3.5" />
-                  <span>
-                    {pendingOfflineSync ? 'Sincronizando pendientes...' : 'En Línea (BD Local + Nube)'}
-                  </span>
-                </>
-              ) : (
-                <>
-                  <WifiOff className="w-3.5 h-3.5" />
-                  <span>Sin Internet (Guardado en BD Local)</span>
-                </>
-              )}
-            </span>
-
-            <div className="flex items-center gap-1.5 bg-white border border-[#CBD5E1] rounded-lg px-2.5 py-1">
-              <Calendar className="w-3.5 h-3.5 text-[#2563EB]" />
-              <input
-                type="date"
-                value={operationDate}
-                onChange={(e) => setOperationDate(e.target.value)}
-                className="text-xs font-bold text-[#1E293B] bg-transparent border-none p-0 focus:outline-none"
-              />
-            </div>
-
             {isAuthenticatedFinca ? (
-              <div className="flex items-center gap-1.5">
-                <span className="px-2.5 py-1 rounded-lg bg-[#DCFCE7] text-[#166534] border border-[#86EFAC] text-xs font-bold flex items-center gap-1">
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                  {operatorEmail}
-                </span>
-                <button
-                  type="button"
-                  onClick={handleLogoutFinca}
-                  title="Cerrar sesión de esta finca"
-                  className="px-2 py-1 rounded-lg bg-white border border-[#CBD5E1] hover:bg-red-50 text-xs font-bold text-red-700 flex items-center gap-1 cursor-pointer"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  Salir
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={handleLogoutFinca}
+                title="Cerrar sesión de esta finca"
+                className="px-2 py-1 rounded-lg bg-white border border-[#CBD5E1] hover:bg-red-50 text-xs font-bold text-red-700 flex items-center gap-1 cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Salir
+              </button>
             ) : (
               <button
                 type="button"

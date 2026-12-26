@@ -75,6 +75,8 @@ export async function checkStoredLicense(): Promise<LicenseState> {
     if (error) throw error;
     if ((data as { valid?: boolean })?.valid) {
       localStorage.setItem(KEY_LAST_OK, String(Date.now()));
+      const cname = (data as { customer_name?: string })?.customer_name;
+      if (cname) localStorage.setItem(KEY_NAME, cname);
       return 'valid';
     }
     localStorage.removeItem(KEY_CODE);
