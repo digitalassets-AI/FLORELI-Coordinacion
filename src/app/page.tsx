@@ -43,6 +43,7 @@ import {
 import { subscribeToFlorCoordRealtime } from '../lib/supabase/realtime';
 import { formatBytes, uploadCompanyBackup } from '../lib/backup';
 import { getStoredCustomer } from '../lib/license';
+import { syncCoordinationSnapshot } from '../lib/telegram';
 import {
   ensureAuthenticatedFincaProfile,
   fetchFincaWorkspaceFromSupabase,
@@ -547,6 +548,44 @@ export default function FlorCoordDesktopApp() {
       }),
     [customers, suppliers, lots, verifications, activeSpecialPeriod, operationDate]
   );
+
+  // Sincronización automática del estado de coordinación para el bot de Telegram (informes al Jefe)
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      const missingItems = engineResult.colorBalances.filter((c) => c.balanceBunches < 0);
+      const missingByColor: Record<string, number> = {};
+      for (const c of missingItems) {
+        missingByColor[c.color] = Math.abs(c.balanceBunches);
+      }
+      const totalMissing = missingItems.reduce((acc, c) => acc + Math.abs(c.balanceBunches), 0);
+      const lines = [
+        `📊 INFORME DE COORDINACIÓN — ${company.companyName || 'FLORELI'} (${operationDate})`,
+        `• Pedido total: ${engineResult.totalDemandBunches} bch`,
+        `• Oferta recibida: ${engineResult.totalSupplyBunches} bch`,
+        `• Cubierto: ${engineResult.totalAssignedBunches} bch | Faltan: ${totalMissing} bch`,
+      ];
+      if (missingItems.length > 0) {
+        lines.push('', '🔴 Colores faltantes:');
+        for (const c of missingItems) {
+          lines.push(
+            `• ${c.label}: faltan ${Math.abs(c.balanceBunches)} bch (pedido ${c.totalDemandBunches} / oferta ${c.totalSupplyBunches})`
+          );
+        }
+      } else if (engineResult.totalDemandBunches > 0) {
+        lines.push('', '✅ Todos los colores del pedido están cubiertos.');
+      }
+      void syncCoordinationSnapshot({
+        operationDate,
+        summaryText: lines.join('\n'),
+        missingByColor,
+        totalDemand: engineResult.totalDemandBunches,
+        totalSupply: engineResult.totalSupplyBunches,
+        totalAssigned: engineResult.totalAssignedBunches,
+        totalMissing,
+      }).catch(() => undefined);
+    }, 2000);
+    return () => clearTimeout(timer);
+  }, [engineResult, company.companyName, operationDate]);
 
   // Guardado automático en BD Sin Internet (IndexedDB + localStorage) aislado por Finca (user_id)
   useEffect(() => {

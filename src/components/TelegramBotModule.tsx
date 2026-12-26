@@ -6,6 +6,7 @@ import {
   fetchMyTelegramLinks,
   fetchTelegramInbox,
   getMyTelegramBotStatus,
+  sendOwnerReportNow,
   sendTelegramMessage,
   updateMyTelegramLink,
   updateTelegramMessageStatus,
@@ -23,6 +24,7 @@ export default function TelegramBotModule({ onNotify }: { onNotify?: (msg: strin
   const [sendTarget, setSendTarget] = useState<string>('ALL');
   const [sendText, setSendText] = useState('');
   const [sending, setSending] = useState(false);
+  const [sendingReport, setSendingReport] = useState(false);
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
 
@@ -100,6 +102,20 @@ export default function TelegramBotModule({ onNotify }: { onNotify?: (msg: strin
     }
   };
 
+  const handleSendReport = async () => {
+    setSendingReport(true);
+    setError('');
+    try {
+      const { sent } = await sendOwnerReportNow();
+      flash(`Informe de coordinación enviado al Jefe (${sent} chat).`);
+      void refreshAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo enviar el informe.');
+    } finally {
+      setSendingReport(false);
+    }
+  };
+
   const handleMark = async (id: string, status: 'applied' | 'ignored') => {
     try {
       await updateTelegramMessageStatus(id, status);
@@ -131,6 +147,14 @@ export default function TelegramBotModule({ onNotify }: { onNotify?: (msg: strin
           >
             {bot.connected ? `Conectado: @${bot.botUsername}` : 'Sin bot conectado'}
           </span>
+          <button
+            type="button"
+            disabled={sendingReport || !bot.connected}
+            onClick={() => void handleSendReport()}
+            className="px-3 py-1 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-sm font-semibold cursor-pointer"
+          >
+            {sendingReport ? 'Enviando…' : 'Enviar informe al Jefe ahora'}
+          </button>
           <button
             type="button"
             onClick={() => void refreshAll()}
@@ -221,10 +245,10 @@ export default function TelegramBotModule({ onNotify }: { onNotify?: (msg: strin
                       }
                       className="border border-slate-300 rounded px-2 py-1 text-xs bg-white"
                     >
-                      <option value="PENDIENTE">Sin asignar</option>
+                      <option value="PROVEEDOR">Proveedor (envía ofertas)</option>
+                      <option value="OWNER">Jefe de Pedidos (ordena y recibe informes)</option>
                       <option value="CLIENTE">Cliente</option>
-                      <option value="PROVEEDOR">Proveedor</option>
-                      <option value="OWNER">Administrador</option>
+                      <option value="PENDIENTE">Sin asignar</option>
                     </select>
                   </td>
                 </tr>

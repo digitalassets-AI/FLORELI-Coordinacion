@@ -141,3 +141,41 @@ export async function sendTelegramMessage(text: string, chatId?: number): Promis
   if (error) throw new Error(error.message);
   return (data as { sent: number }) ?? { sent: 0 };
 }
+
+export async function syncCoordinationSnapshot(params: {
+  operationDate: string;
+  summaryText: string;
+  missingByColor: Record<string, number>;
+  totalDemand: number;
+  totalSupply: number;
+  totalAssigned: number;
+  totalMissing: number;
+  autoHourlyEnabled?: boolean;
+}): Promise<void> {
+  const code = getStoredCode();
+  if (!code) return;
+  await supabase.rpc('sync_coordination_snapshot', {
+    p_code: code,
+    p_device_id: getDeviceId(),
+    p_operation_date: params.operationDate,
+    p_summary_text: params.summaryText,
+    p_missing_by_color: params.missingByColor,
+    p_total_demand: params.totalDemand,
+    p_total_supply: params.totalSupply,
+    p_total_assigned: params.totalAssigned,
+    p_total_missing: params.totalMissing,
+    p_auto_hourly_enabled: params.autoHourlyEnabled ?? true,
+  });
+}
+
+export async function sendOwnerReportNow(): Promise<{ sent: number }> {
+  const code = getStoredCode();
+  if (!code) throw new Error('Activa tu licencia primero.');
+  const { data, error } = await supabase.functions.invoke('telegram-hourly-report', {
+    body: { code, deviceId: getDeviceId() },
+  });
+  if (error) throw new Error(error.message);
+  const parsed = data as { sent?: number; error?: string };
+  if (parsed?.error) throw new Error(parsed.error);
+  return { sent: parsed?.sent ?? 0 };
+}
