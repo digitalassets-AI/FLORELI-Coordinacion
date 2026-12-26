@@ -28,6 +28,13 @@ export function getStoredCustomer(): string {
   return localStorage.getItem(KEY_NAME) ?? '';
 }
 
+/** Cierra la sesión de la licencia en este equipo (conserva device_id para volver a entrar con el mismo código). */
+export function clearStoredLicense(): void {
+  localStorage.removeItem(KEY_CODE);
+  localStorage.removeItem(KEY_NAME);
+  localStorage.removeItem(KEY_LAST_OK);
+}
+
 function deviceLabel(): string {
   const ua = navigator.userAgent;
   const os = /Mac/i.test(ua) ? 'macOS' : /Win/i.test(ua) ? 'Windows' : /Linux/i.test(ua) ? 'Linux' : 'Otro';

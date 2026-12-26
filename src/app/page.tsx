@@ -42,7 +42,7 @@ import {
 } from '../lib/supabase/client';
 import { subscribeToFlorCoordRealtime } from '../lib/supabase/realtime';
 import { formatBytes, uploadCompanyBackup } from '../lib/backup';
-import { getStoredCode, getStoredCustomer } from '../lib/license';
+import { clearStoredLicense, getStoredCode, getStoredCustomer } from '../lib/license';
 import {
   sendTelegramMessage,
   syncCoordinationSnapshot,
@@ -2027,26 +2027,19 @@ export default function FlorCoordDesktopApp() {
 
           {/* Controles esenciales: Estado BD Sin Internet / Online + Fecha + Autenticación */}
           <div className="flex flex-wrap items-center gap-2">
-            {isAuthenticatedFinca ? (
-              <button
-                type="button"
-                onClick={handleLogoutFinca}
-                title="Cerrar sesión de esta finca"
-                className="px-2 py-1 rounded-lg bg-white border border-[#CBD5E1] hover:bg-red-50 text-xs font-bold text-red-700 flex items-center gap-1 cursor-pointer"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                Salir
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setShowAuthModal(true)}
-                className="px-3 py-1 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold flex items-center gap-1.5 shadow-xs cursor-pointer"
-              >
-                <LogIn className="w-3.5 h-3.5" />
-                Autenticar mi Finca / Crear Cuenta
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => {
+                if (isAuthenticatedFinca) void handleLogoutFinca();
+                clearStoredLicense();
+                window.location.reload();
+              }}
+              title="Salir y volver a ingresar con tu código de activación"
+              className="px-2.5 py-1 rounded-lg bg-white border border-[#CBD5E1] hover:bg-red-50 text-xs font-bold text-slate-700 hover:text-red-700 flex items-center gap-1 cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Salir
+            </button>
           </div>
         </div>
 
