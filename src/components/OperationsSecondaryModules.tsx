@@ -1861,18 +1861,21 @@ export function BackupsAndAuditModule({
   auditLogs,
   onExportBackupJson,
   onImportBackupJson,
+  onUploadCompressedBackup,
   onResetDailyMovements,
   onNotify,
 }: {
   auditLogs: AuditLogRecord[];
   onExportBackupJson: () => void;
   onImportBackupJson: (file: File) => void;
+  onUploadCompressedBackup?: () => Promise<void>;
   onResetDailyMovements: () => void;
   onNotify: (msg: string) => void;
 }) {
   const [subTab, setSubTab] = useState<'AUDIT' | 'BACKUPS'>('AUDIT');
   const [moduleFilter, setModuleFilter] = useState<string>('ALL');
   const [confirmReset, setConfirmReset] = useState(false);
+  const [uploadingCloud, setUploadingCloud] = useState(false);
 
   const filteredLogs = auditLogs.filter(
     (l) => moduleFilter === 'ALL' || l.module === moduleFilter
@@ -2014,6 +2017,25 @@ export function BackupsAndAuditModule({
               >
                 <Download className="w-5 h-5" /> Descargar Respaldo .JSON
               </button>
+
+              {onUploadCompressedBackup && (
+                <button
+                  type="button"
+                  disabled={uploadingCloud}
+                  onClick={async () => {
+                    setUploadingCloud(true);
+                    try {
+                      await onUploadCompressedBackup();
+                    } finally {
+                      setUploadingCloud(false);
+                    }
+                  }}
+                  className="px-4 py-2.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white font-semibold text-base flex items-center gap-2 cursor-pointer"
+                >
+                  <Upload className="w-5 h-5" />{' '}
+                  {uploadingCloud ? 'Comprimiendo y subiendo…' : 'Guardar Copia Comprimida en Nube'}
+                </button>
+              )}
 
               <label className="px-4 py-2.5 rounded-lg bg-slate-800 hover:bg-slate-900 text-white font-semibold text-base flex items-center gap-2 cursor-pointer">
                 <Upload className="w-5 h-5" /> Restaurar desde .JSON

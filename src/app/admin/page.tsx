@@ -2,6 +2,12 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabase/client';
+import {
+  decompressGzipBase64ToText,
+  formatBytes,
+  gzipBase64ToBlob,
+  triggerFileDownload,
+} from '@/lib/backup';
 
 interface License {
   id: string;
@@ -30,8 +36,18 @@ interface Download {
   downloaded_at: string;
   user_agent: string;
 }
+interface BackupRow {
+  id: string;
+  license_id: string;
+  device_id: string;
+  company_name: string;
+  note: string;
+  original_bytes: number;
+  compressed_bytes: number;
+  created_at: string;
+}
 
-type Tab = 'resumen' | 'licencias' | 'descargas' | 'dispositivos' | 'config';
+type Tab = 'resumen' | 'licencias' | 'descargas' | 'dispositivos' | 'respaldos' | 'config';
 
 const fmt = (d: string | null) => (d ? new Date(d).toLocaleString('es') : '—');
 const card = 'bg-white border border-slate-300 rounded-xl p-4';
@@ -48,8 +64,10 @@ export default function AdminPage() {
   const [licenses, setLicenses] = useState<License[]>([]);
   const [devices, setDevices] = useState<Device[]>([]);
   const [downloads, setDownloads] = useState<Download[]>([]);
+  const [backups, setBackups] = useState<BackupRow[]>([]);
   const [downloadUrl, setDownloadUrl] = useState('');
   const [msg, setMsg] = useState('');
+  const [busyBackupId, setBusyBackupId] = useState<string | null>(null);
 
   // Formulario de nueva licencia
   const [fCustomer, setFCustomer] = useState('');
@@ -60,15 +78,21 @@ export default function AdminPage() {
   const [fDays, setFDays] = useState('');
 
   const loadAll = useCallback(async () => {
-    const [l, d, dl, s] = await Promise.all([
+    const [l, d, dl, bk, s] = await Promise.all([
       supabase.from('licenses').select('*').order('created_at', { ascending: false }),
       supabase.from('license_devices').select('*').order('last_seen', { ascending: false }),
       supabase.from('download_log').select('*').order('downloaded_at', { ascending: false }).limit(500),
+      supabase
+        .from('company_backups')
+        .select('id, license_id, device_id, company_name, note, original_bytes, compressed_bytes, created_at')
+        .order('created_at', { ascending: false })
+        .limit(500),
       supabase.from('app_settings').select('value').eq('key', 'download_url').maybeSingle(),
     ]);
     setLicenses((l.data as License[]) ?? []);
     setDevices((d.data as Device[]) ?? []);
     setDownloads((dl.data as Download[]) ?? []);
+    setBackups((bk.data as BackupRow[]) ?? []);
     setDownloadUrl((s.data as { value: string } | null)?.value ?? '');
   }, []);
 
@@ -144,6 +168,42 @@ export default function AdminPage() {
     void loadAll();
   };
 
+  const downloadBackup = async (bk: BackupRow, mode: 'json' | 'gz') => {
+    setBusyBackupId(bk.id);
+    try {
+      const { data, error } = await supabase
+        .from('company_backups')
+        .select('payload_gzip_b64')
+        .eq('id', bk.id)
+        .single();
+      if (error || !data) throw new Error(error?.message ?? 'No se pudo descargar.');
+      const b64 = (data as { payload_gzip_b64: string }).payload_gzip_b64;
+      const safeName = (bk.company_name || 'empresa').replace(/[^a-zA-Z0-9_-]+/g, '_');
+      const stamp = bk.created_at.slice(0, 10);
+      if (mode === 'gz') {
+        triggerFileDownload(gzipBase64ToBlob(b64), `respaldo_${safeName}_${stamp}.json.gz`);
+      } else {
+        const jsonText = await decompressGzipBase64ToText(b64);
+        triggerFileDownload(
+          new Blob([jsonText], { type: 'application/json' }),
+          `respaldo_${safeName}_${stamp}.json`
+        );
+      }
+      flash(`Respaldo de ${bk.company_name} descargado (${mode.toUpperCase()}).`);
+    } catch (err) {
+      flash(`Error: ${err instanceof Error ? err.message : 'No se pudo descargar.'}`);
+    } finally {
+      setBusyBackupId(null);
+    }
+  };
+
+  const removeBackup = async (bk: BackupRow) => {
+    if (!confirm(`¿Eliminar el respaldo de ${bk.company_name} (${fmt(bk.created_at)})?`)) return;
+    const { error } = await supabase.from('company_backups').delete().eq('id', bk.id);
+    if (error) flash(`Error: ${error.message}`);
+    void loadAll();
+  };
+
   const saveUrl = async () => {
     const { error } = await supabase
       .from('app_settings')
@@ -154,6 +214,8 @@ export default function AdminPage() {
   const byId = Object.fromEntries(licenses.map((l) => [l.id, l]));
   const weekAgo = Date.now() - 7 * 86400000;
   const activeDevices = devices.filter((d) => new Date(d.last_seen).getTime() > weekAgo);
+  const totalCompressedBytes = backups.reduce((acc, b) => acc + (b.compressed_bytes || 0), 0);
+  const totalOriginalBytes = backups.reduce((acc, b) => acc + (b.original_bytes || 0), 0);
 
   if (phase === 'loading')
     return <div className="min-h-screen flex items-center justify-center text-slate-600">Cargando…</div>;
@@ -182,6 +244,7 @@ export default function AdminPage() {
     ['licencias', 'Licencias'],
     ['descargas', 'Descargas'],
     ['dispositivos', 'Quién lo usa'],
+    ['respaldos', 'Respaldos'],
     ['config', 'Configuración'],
   ];
 
@@ -214,6 +277,7 @@ export default function AdminPage() {
               ['Activadas', licenses.filter((l) => l.status === 'active').length],
               ['Descargas', downloads.length],
               ['Equipos activos (7 días)', activeDevices.length],
+              ['Respaldos guardados', `${backups.length} (${formatBytes(totalCompressedBytes)})`],
             ].map(([t, n]) => (
               <div key={String(t)} className={card}>
                 <div className="text-3xl font-bold text-teal-700">{n}</div>
@@ -319,6 +383,89 @@ export default function AdminPage() {
                 {devices.length === 0 && <tr><td colSpan={7} className="py-4 text-slate-500">Nadie ha activado el programa todavía.</td></tr>}
               </tbody>
             </table>
+          </div>
+        )}
+
+        {tab === 'respaldos' && (
+          <div className="space-y-3">
+            <div className={`${card} text-sm text-slate-700`}>
+              Se guardan comprimidos en formato <strong>.json.gz</strong> (máximo 10 copias más recientes por licencia).
+              {totalOriginalBytes > 0 && (
+                <>
+                  {' '}Espacio usado: <strong>{formatBytes(totalCompressedBytes)}</strong> de{' '}
+                  <strong>{formatBytes(totalOriginalBytes)}</strong> sin comprimir (ahorro:{' '}
+                  <strong>{Math.round((1 - totalCompressedBytes / totalOriginalBytes) * 100)}%</strong>).
+                </>
+              )}
+              {' '}Al descargar en <strong>.JSON</strong>, el cliente puede cargarlo directo en{' '}
+              <em>Histórico y Backup → Restaurar desde .JSON</em>.
+            </div>
+            <div className={`${card} overflow-x-auto`}>
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="text-left text-slate-600 border-b">
+                    <th className="py-2">Fecha</th>
+                    <th>Empresa</th>
+                    <th>Código</th>
+                    <th>Tamaño</th>
+                    <th>Nota</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {backups.map((b) => {
+                    const savedPct =
+                      b.original_bytes > 0
+                        ? Math.round((1 - b.compressed_bytes / b.original_bytes) * 100)
+                        : 0;
+                    const busy = busyBackupId === b.id;
+                    return (
+                      <tr key={b.id} className="border-b align-top">
+                        <td className="py-2 whitespace-nowrap">{fmt(b.created_at)}</td>
+                        <td className="font-medium">{b.company_name || '—'}</td>
+                        <td className="font-mono">{byId[b.license_id]?.code ?? '—'}</td>
+                        <td className="whitespace-nowrap">
+                          {formatBytes(b.compressed_bytes)}{' '}
+                          <span className="text-xs text-slate-500">
+                            (de {formatBytes(b.original_bytes)}, -{savedPct}%)
+                          </span>
+                        </td>
+                        <td className="text-xs text-slate-600">{b.note || '—'}</td>
+                        <td className="space-x-2 whitespace-nowrap">
+                          <button
+                            className="text-teal-700 underline disabled:opacity-50"
+                            disabled={busy}
+                            onClick={() => downloadBackup(b, 'json')}
+                          >
+                            {busy ? '…' : 'Descargar .JSON'}
+                          </button>
+                          <button
+                            className="text-slate-700 underline disabled:opacity-50"
+                            disabled={busy}
+                            onClick={() => downloadBackup(b, 'gz')}
+                          >
+                            .GZ
+                          </button>
+                          <button
+                            className="text-red-700 underline"
+                            onClick={() => removeBackup(b)}
+                          >
+                            Eliminar
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {backups.length === 0 && (
+                    <tr>
+                      <td colSpan={6} className="py-4 text-slate-500">
+                        Aún no hay respaldos comprimidos. (Ejecuta 003_compressed_backups.sql en Supabase si todavía no lo hiciste.)
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
 

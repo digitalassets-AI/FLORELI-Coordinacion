@@ -41,6 +41,7 @@ import {
   signInWithOAuthProvider,
 } from '../lib/supabase/client';
 import { subscribeToFlorCoordRealtime } from '../lib/supabase/realtime';
+import { formatBytes, uploadCompanyBackup } from '../lib/backup';
 import {
   ensureAuthenticatedFincaProfile,
   fetchFincaWorkspaceFromSupabase,
@@ -3621,6 +3622,39 @@ export default function FlorCoordDesktopApp() {
                 }
               };
               reader.readAsText(file);
+            }}
+            onUploadCompressedBackup={async () => {
+              const payload = {
+                exportedAt: new Date().toISOString(),
+                unit: 'BONCHES',
+                userId: authUserId,
+                company,
+                customers,
+                suppliers,
+                lots,
+                verifications,
+                specialPeriods,
+                boxPresets,
+              };
+              try {
+                const { originalBytes, compressedBytes } = await uploadCompanyBackup(
+                  payload,
+                  company.companyName || 'Sin nombre',
+                  `Manual (${operationDate})`
+                );
+                const pct = originalBytes > 0
+                  ? Math.round((1 - compressedBytes / originalBytes) * 100)
+                  : 0;
+                notify(
+                  `Respaldo comprimido guardado en la nube: ${formatBytes(originalBytes)} → ${formatBytes(compressedBytes)} (-${pct}%).`,
+                  'success'
+                );
+              } catch (err) {
+                notify(
+                  err instanceof Error ? err.message : 'No se pudo subir el respaldo.',
+                  'warning'
+                );
+              }
             }}
             onResetDailyMovements={() => {
               setLots([]);
