@@ -189,7 +189,7 @@ export default function AdminPage() {
     <div className="min-h-screen bg-[#EEF2F6] p-4 md:p-8">
       <div className="max-w-6xl mx-auto">
         <div className="flex items-center justify-between mb-4">
-          <h1 className="text-2xl font-bold">Panel de administración — FlorCoord</h1>
+          <h1 className="text-2xl font-bold">Panel de administración — Floreli Coordinación</h1>
           <button onClick={logout} className="text-sm underline text-slate-700">Cerrar sesión</button>
         </div>
         <div className="flex gap-2 flex-wrap mb-4">
@@ -325,7 +325,7 @@ export default function AdminPage() {
         {tab === 'config' && (
           <div className={`${card} space-y-3 max-w-2xl`}>
             <label className="text-sm font-semibold">Enlace de descarga del instalador
-              <input className={`${input} mt-1 font-normal`} placeholder="https://…/FlorCoord-Setup.dmg" value={downloadUrl} onChange={(e) => setDownloadUrl(e.target.value)} />
+              <input className={`${input} mt-1 font-normal`} placeholder="https://…/Floreli-Coordinacion-Setup.dmg" value={downloadUrl} onChange={(e) => setDownloadUrl(e.target.value)} />
             </label>
             <p className="text-xs text-slate-500">
               Súbelo a GitHub Releases, Google Drive o Supabase Storage y pega aquí el enlace directo. Solo se entrega a quien valide un código.

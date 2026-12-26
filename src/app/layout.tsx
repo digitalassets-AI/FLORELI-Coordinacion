@@ -3,7 +3,7 @@ import './globals.css';
 import LicenseGate from '@/components/LicenseGate';
 
 export const metadata: Metadata = {
-  title: 'FlorCoord ERP — Coordinación, Recepción, Liquidación por Medida y Despacho Floral',
+  title: 'Floreli Coordinación — Coordinación, Recepción, Liquidación por Medida y Despacho Floral',
   description:
     'Sistema Integral de Coordinación, Recepción, Liquidación por Medida (60/65/70cm) y Despacho Floral en Tiempo Real (Tauri v2 + Next.js + Supabase)',
 };

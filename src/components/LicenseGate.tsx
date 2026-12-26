@@ -66,7 +66,7 @@ export default function LicenseGate({ children }: { children: React.ReactNode })
         <div className="w-12 h-12 rounded-full bg-teal-700 text-white flex items-center justify-center mx-auto mb-4 text-lg font-bold">
           FC
         </div>
-        <h1 className="text-xl font-bold text-center mb-1">Activar FlorCoord ERP</h1>
+        <h1 className="text-xl font-bold text-center mb-1">Activar Floreli Coordinación</h1>
         <p className="text-sm text-slate-600 text-center mb-5">
           Ingresa el código de activación que te entregó tu proveedor.
         </p>

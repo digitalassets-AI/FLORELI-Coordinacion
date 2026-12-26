@@ -19,7 +19,7 @@ export default function OAuthCallbackPage() {
 
     exchangeOAuthCodeForSession(code)
       .then(() => {
-        setStatusMessage('Sesión autenticada correctamente. Redirigiendo a FlorCoord ERP...');
+        setStatusMessage('Sesión autenticada correctamente. Redirigiendo a Floreli Coordinación...');
         window.location.replace('/');
       })
       .catch((err: unknown) => {
@@ -34,7 +34,7 @@ export default function OAuthCallbackPage() {
         <div className="w-12 h-12 rounded-full bg-teal-700 text-white flex items-center justify-center mx-auto mb-4 text-lg font-bold">
           FC
         </div>
-        <h1 className="text-xl font-bold text-slate-900 mb-2">Autenticación FlorCoord ERP</h1>
+        <h1 className="text-xl font-bold text-slate-900 mb-2">Autenticación Floreli Coordinación</h1>
         <p className="text-base text-slate-700">{statusMessage}</p>
       </div>
     </div>

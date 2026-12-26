@@ -33,7 +33,7 @@ export default function DescargarPage() {
         <div className="w-12 h-12 rounded-full bg-teal-700 text-white flex items-center justify-center mx-auto mb-4 text-lg font-bold">
           FC
         </div>
-        <h1 className="text-2xl font-bold text-center mb-1">Descargar FlorCoord ERP</h1>
+        <h1 className="text-2xl font-bold text-center mb-1">Descargar Floreli Coordinación</h1>
         <p className="text-sm text-slate-600 text-center mb-5">
           Ingresa tu código de activación para obtener el instalador.
         </p>
