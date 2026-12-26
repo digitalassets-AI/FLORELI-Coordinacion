@@ -1,11 +1,14 @@
 import { createClient, type SupabaseClient, type Provider } from '@supabase/supabase-js';
 import type { AppRole } from '../../types/florcoord';
 
+const envUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
 const supabaseUrl =
-  process.env.NEXT_PUBLIC_SUPABASE_URL ?? 'https://yggbhjfxjrrwtvunxxei.supabase.co';
+  envUrl && (envUrl.startsWith('https://') || envUrl.startsWith('http://'))
+    ? envUrl
+    : 'https://yggbhjfxjrrwtvunxxei.supabase.co';
 const supabaseAnonKey =
-  process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ??
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ??
+  process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim() ||
+  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim() ||
   'sb_publishable__IskFVs8udoHl5cokg2krg_nHW5BtNv';
 
 export const isSupabaseConfigured = Boolean(
