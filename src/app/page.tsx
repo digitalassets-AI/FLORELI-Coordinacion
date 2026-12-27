@@ -408,7 +408,8 @@ export default function FlorCoordDesktopApp() {
 
       // 1B. Si tiene código de licencia y hay internet, recuperar datos de esa licencia desde la nube
       const onlineNow = typeof navigator !== 'undefined' ? navigator.onLine : true;
-      if (onlineNow && getStoredCode() && isSupabaseConfigured) {
+      const activeCode = getStoredCode();
+      if (onlineNow && activeCode && isSupabaseConfigured) {
         try {
           const cloudLic = await loadLicenseWorkspaceFromCloud();
           if (cloudLic.found && cloudLic.workspace) {
@@ -417,9 +418,14 @@ export default function FlorCoordDesktopApp() {
               (Array.isArray(ws.customers) && ws.customers.length > 0) ||
               (Array.isArray(ws.suppliers) && ws.suppliers.length > 0) ||
               (Array.isArray(ws.lots) && ws.lots.length > 0);
+            const localHasData =
+              (idbRecord?.customers?.length ?? 0) > 0 ||
+              (idbRecord?.suppliers?.length ?? 0) > 0 ||
+              (idbRecord?.lots?.length ?? 0) > 0;
             const localTime = idbRecord?.updatedAt ? new Date(idbRecord.updatedAt).getTime() : 0;
             const cloudTime = cloudLic.updatedAt ? new Date(cloudLic.updatedAt).getTime() : 0;
-            if (!loadedLocal || (cloudHasData && cloudTime >= localTime)) {
+            // Nunca sobrescribir datos locales reales con un estado vacío de la nube
+            if (cloudHasData && (!localHasData || cloudTime > localTime)) {
               if (ws.company) setCompany(ws.company as CompanyConfig);
               if (Array.isArray(ws.customers)) setCustomers(ws.customers as CustomerRecord[]);
               if (Array.isArray(ws.suppliers)) setSuppliers(ws.suppliers as SupplierRecord[]);
@@ -437,8 +443,8 @@ export default function FlorCoordDesktopApp() {
         }
       }
 
-      // 2. Si hay conexión a internet y es una finca autenticada, sincronizar con Supabase Cloud
-      if (onlineNow && isRealAuth && isSupabaseConfigured && !hasPendingOfflineChanges) {
+      // 2. Solo usar sincronización legacy de Supabase Auth si NO hay licencia activa
+      if (!activeCode && onlineNow && isRealAuth && isSupabaseConfigured && !hasPendingOfflineChanges) {
         await ensureAuthenticatedFincaProfile({ userId, email });
         const cloudData = await fetchFincaWorkspaceFromSupabase(userId);
         if (cloudData) {
@@ -474,6 +480,19 @@ export default function FlorCoordDesktopApp() {
     let mounted = true;
 
     async function initAuthAndData() {
+      // Si hay código de licencia activo, SIEMPRE usar la sesión aislada de esa licencia
+      // (evita mezclarse con la sesión de /admin en el mismo navegador)
+      if (getStoredCode()) {
+        if (mounted) {
+          const licUid = getActiveLicenseUid();
+          setAuthUserId(licUid);
+          setOperatorEmail('licencia@floreli.ec');
+          setIsAuthenticatedFinca(false);
+          await loadWorkspaceForUser(licUid, 'licencia@floreli.ec', false);
+        }
+        return;
+      }
+
       if (isSupabaseConfigured) {
         const {
           data: { session },
@@ -502,6 +521,7 @@ export default function FlorCoordDesktopApp() {
 
     const { data: authListener } = supabase.auth.onAuthStateChange((_event, session) => {
       if (!mounted) return;
+      if (getStoredCode()) return; // La licencia activa tiene prioridad sobre la sesión de /admin
       if (session?.user) {
         const uid = session.user.id;
         const mail = session.user.email ?? 'finca@florcoord.ec';
