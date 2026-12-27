@@ -162,12 +162,27 @@ ${roleHint}
 Reglas:
 - Si recibes un AUDIO, primero transcríbelo fielmente en español en el campo "transcript" y analiza ese contenido.
 - Si dice "para mañana" / "mañana tengo" -> targetDate = "${tomorrow}". Si no -> targetDate = "${today}".
-- Colores válidos EXACTOS (mapea abreviaturas como "bl"->"BLANCO", "mor"->"MORADO", "fux/fucsia"->"FUXIA", "lav/lila"->"LAVENDER", "ros"->"ROSADO", "ama"->"AMARILLO", "apr"->"APRICO", "red/rojo"->"REDISH", "rub"->"RUBI", "bb/bebe"->"BEBE", "mau"->"MAUVE", "bic"->"BICOLOR"):
-  BLANCO, MORADO, LAVENDER, FUXIA, ROSADO, AMARILLO, APRICO, REDISH, RUBI, BEBE, MAUVE, BICOLOR
+- Colores válidos EXACTOS (mapea abreviaturas o palabras parecidas; NUNCA pongas "BICOLOR" salvo que el mensaje diga literalmente "bicolor"):
+  BLANCO, MORADO, LAVENDER, FUXIA, ROSADO, AMARILLO, APRICO, REDISH, RUBI, BEBE, MAUVE, BICOLOR, ASSORTED, MOLUCELLAS
+  * "bl"/"blando" -> BLANCO
+  * "mor" -> MORADO
+  * "lav"/"lila"/"lavanda" -> LAVENDER
+  * "fux"/"fucsia" -> FUXIA
+  * "ros" -> ROSADO
+  * "ama" -> AMARILLO
+  * "apr"/"apricot"/"durazno" -> APRICO
+  * "red"/"rojo" -> REDISH
+  * "rub" -> RUBI
+  * "bb"/"bebe"/"bebé" -> BEBE
+  * "mau" -> MAUVE
+  * "bic" -> BICOLOR
+  * "surtido"/"variado"/"assorted" -> ASSORTED
+  * "molucela"/"mosucela"/"molucella"/"molusela"/"moluccella" -> MOLUCELLAS
 - Conversiones a BONCHES ("bunches" siempre en bonches totales):
   * 1 HB / media caja / tabaco = 18 bonches
   * 1 QB / cuarto = 12 bonches
   * 1 octavo = 8 bonches
+  * Si especifica "tallos" (ej. "50 tallos"), divide para 25 redondeando (1 bonche = 25 tallos). Si no dice "tallos" (ej. "60 blancos", "10 bl"), son BONCHES directos.
 - Medidas válidas en cm: 60, 65 o 70 (si no dice, usa 70).
 
 Devuelve JSON estricto:
@@ -189,7 +204,7 @@ Solo devuelve el JSON, sin texto extra.${rawText ? `\nMensaje de texto:\n"""${ra
   }
 
   const modelsToTry = Array.from(
-    new Set([GEMINI_MODEL, 'gemini-2.5-flash', 'gemini-3.5-flash-lite'].filter(Boolean))
+    new Set(['gemini-2.5-flash', GEMINI_MODEL, 'gemini-3.5-flash-lite'].filter(Boolean))
   );
 
   let data: Record<string, unknown> | null = null;

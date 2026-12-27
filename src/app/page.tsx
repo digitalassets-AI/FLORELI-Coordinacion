@@ -159,7 +159,10 @@ const buildWhatsappUrl = (phone: string, text: string) =>
   `https://wa.me/${phone}?text=${encodeURIComponent(text)}`;
 
 export default function FlorCoordDesktopApp() {
-  const todayIsoDate = useMemo(() => new Date().toISOString().slice(0, 10), []);
+  const todayIsoDate = useMemo(() => {
+    const ecNow = new Date(Date.now() - 5 * 3600 * 1000);
+    return ecNow.toISOString().slice(0, 10);
+  }, []);
 
   // Navegación principal y sub-vistas
   const [activeModule, setActiveModule] = useState<ActiveModuleId>('MOD_1_CLIENTES');
@@ -726,7 +729,172 @@ export default function FlorCoordDesktopApp() {
     boxPresets,
   ]);
 
+  const applyTelegramMessage = useCallback(
+    async (msg: TelegramMessageRow): Promise<boolean> => {
+      const appliedKey = `florcoord_applied_tg_ids_${authUserId}`;
+      const appliedIds: string[] = (() => {
+        try {
+          return JSON.parse(localStorage.getItem(appliedKey) || '[]');
+        } catch {
+          return [];
+        }
+      })();
+      if (appliedIds.includes(msg.id)) return true;
+      localStorage.setItem(appliedKey, JSON.stringify([...appliedIds.slice(-300), msg.id]));
+
+      const norm = (s: string) =>
+        s
+          .toUpperCase()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .replace(/\b(SENORA|SRA\.?|DON|DOÑA|FINCA)\b/g, '')
+          .replace(/\s+/g, ' ')
+          .trim();
+
+      const items = msg.parsed_json?.items ?? [];
+      const targetDate = msg.target_date || msg.parsed_json?.targetDate || operationDate;
+      const partyRaw = (msg.parsed_json?.partyName || msg.sender_name || 'TELEGRAM')
+        .trim()
+        .toUpperCase();
+      const partyNorm = norm(partyRaw);
+      const validColors = new Set<FlowerColorCode>([
+        'BLANCO', 'MORADO', 'LAVENDER', 'FUXIA', 'ROSADO', 'AMARILLO',
+        'APRICO', 'REDISH', 'RUBI', 'BEBE', 'MAUVE', 'BICOLOR', 'ASSORTED', 'MOLUCELLAS',
+      ]);
+
+      // Comando: PEDIDO_CLIENTE o AGREGAR_CLIENTE (con o sin flores)
+      if (msg.kind === 'PEDIDO_CLIENTE' || msg.kind === 'AGREGAR_CLIENTE') {
+        const isToday = targetDate === operationDate;
+        const demandDelta: Partial<Record<FlowerColorCode, number>> = {};
+        for (const it of items) {
+          const col = String(it.color || 'BLANCO').toUpperCase() as FlowerColorCode;
+          if (!validColors.has(col)) continue;
+          demandDelta[col] = (demandDelta[col] ?? 0) + Math.max(0, Number(it.bunches) || 0);
+        }
+
+        setCustomers((prev) => {
+          const idx = prev.findIndex((c) => {
+            const cn = norm(c.name);
+            return cn === partyNorm || (partyNorm.length > 2 && (cn.includes(partyNorm) || partyNorm.includes(cn)));
+          });
+          if (idx >= 0) {
+            if (msg.kind === 'AGREGAR_CLIENTE' && items.length === 0) return prev;
+            const next = [...prev];
+            const existing = { ...next[idx] };
+            const demand = { ...existing.demand_by_color_bunches };
+            for (const [col, qty] of Object.entries(demandDelta) as [FlowerColorCode, number][]) {
+              demand[col] = (demand[col] ?? 0) + qty;
+            }
+            existing.demand_by_color_bunches = demand;
+            if (isToday) {
+              existing.is_today_order = true;
+              existing.order_status = 'HOY';
+            }
+            existing.updated_at = new Date().toISOString();
+            next[idx] = existing;
+            return next;
+          }
+          const newCust: CustomerRecord = {
+            id: `cust-tg-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+            user_id: authUserId,
+            code: `CLI-${String(prev.length + 1).padStart(3, '0')}`,
+            name: partyRaw,
+            order_status: isToday && items.length > 0 ? 'HOY' : 'PROGRAMADO',
+            is_today_order: isToday && items.length > 0,
+            is_fixed_order: false,
+            fixed_days: [],
+            box_type_id: boxPresets[0]?.id ?? 'HB',
+            bunches_per_box: 18,
+            preferred_measure: '70',
+            presentation: 'EMPAPELADO_PAPEL_CAPUCHON',
+            demand_by_color_bunches: demandDelta,
+            packing_notes: `Cargado desde Telegram (${targetDate})`,
+            priority_level: prev.length + 1,
+            updated_at: new Date().toISOString(),
+          };
+          return [...prev, newCust];
+        });
+        return true;
+      }
+
+      // Comando: AGREGAR_PROVEEDOR / OFERTA_PROVEEDOR / RESPUESTA_SI / AGREGAR_EXTRA_PROVEEDOR
+      if (
+        msg.kind === 'AGREGAR_PROVEEDOR' ||
+        msg.kind === 'OFERTA_PROVEEDOR' ||
+        msg.kind === 'RESPUESTA_SI' ||
+        msg.kind === 'AGREGAR_EXTRA_PROVEEDOR'
+      ) {
+        let supId = '';
+        const existingSup = suppliers.find((s) => {
+          const sn = norm(s.name);
+          return sn === partyNorm || (partyNorm.length > 2 && (sn.includes(partyNorm) || partyNorm.includes(sn)));
+        });
+        if (existingSup) {
+          supId = existingSup.id;
+        } else {
+          supId = `sup-tg-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+          const newSup: SupplierRecord = {
+            id: supId,
+            user_id: authUserId,
+            code: `PROV-${String(suppliers.length + 1).padStart(3, '0')}`,
+            name: partyRaw,
+            supplier_type: 'NO_FIJO',
+            fixed_days: [],
+            price_per_measure_json: { '60': 0.38, '65': 0.42, '70': 0.46 },
+            price_per_color_json: {},
+            default_price: 0.42,
+            enabled_colors: items
+              .map((i) => String(i.color || 'BLANCO').toUpperCase() as FlowerColorCode)
+              .filter((c) => validColors.has(c)),
+            phone_whatsapp: '',
+            manager_name: msg.sender_name || partyRaw,
+            notes: 'Creado automáticamente desde Telegram',
+            is_active: true,
+            updated_at: new Date().toISOString(),
+          };
+          setSuppliers((prev) => [...prev, newSup]);
+        }
+
+        if (items.length === 0) return msg.kind === 'AGREGAR_PROVEEDOR';
+
+        const qMap: Partial<Record<FlowerColorCode, Partial<Record<StemMeasure, number>>>> = {};
+        let totalBch = 0;
+        for (const it of items) {
+          const col = String(it.color || 'BLANCO').toUpperCase() as FlowerColorCode;
+          if (!validColors.has(col)) continue;
+          const m: StemMeasure = it.lengthCm === 60 ? '60' : it.lengthCm === 65 ? '65' : '70';
+          const bch = Math.max(0, Math.round(Number(it.bunches) || 0));
+          if (!bch) continue;
+          qMap[col] = { ...(qMap[col] ?? {}), [m]: ((qMap[col] ?? {})[m] ?? 0) + bch };
+          totalBch += bch;
+        }
+        if (totalBch === 0) return msg.kind === 'AGREGAR_PROVEEDOR';
+
+        const isExtra = msg.kind === 'RESPUESTA_SI' || msg.kind === 'AGREGAR_EXTRA_PROVEEDOR';
+        const newLot: FlowerLotRecord = {
+          id: `lot-tg-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+          user_id: authUserId,
+          operation_date: targetDate,
+          supplier_id: supId,
+          is_additional: isExtra,
+          quality_status: 'BUENO',
+          quantities_by_measure_json: qMap,
+          total_bunches: totalBch,
+          estimated_amount_usd: Number((totalBch * 0.42).toFixed(2)),
+          notes: `${isExtra ? 'EXTRA ' : ''}Telegram (${targetDate}): ${msg.parsed_json?.summary ?? msg.raw_text.slice(0, 80)}`,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        };
+        setLots((prev) => [...prev, newLot]);
+        return true;
+      }
+      return false;
+    },
+    [authUserId, boxPresets, operationDate, suppliers]
+  );
+
   const applyTelegramRef = React.useRef<((msg: TelegramMessageRow) => Promise<boolean>) | null>(null);
+  applyTelegramRef.current = applyTelegramMessage;
 
   // Sincronización automática de mensajes de Telegram en segundo plano (funciona en cualquier módulo 1..9)
   useEffect(() => {
@@ -3855,237 +4023,7 @@ export default function FlorCoordDesktopApp() {
               }
               notify('Configuración de tu finca guardada correctamente.', 'success');
             }}
-            onApplyTelegramMessage={(applyTelegramRef.current = async (msg: TelegramMessageRow) => {
-              // Evitar duplicados por ID de mensaje (incluso si se pulsa o sincroniza 2 veces)
-              const appliedKey = `florcoord_applied_tg_ids_${authUserId}`;
-              const appliedIds: string[] = (() => {
-                try {
-                  return JSON.parse(localStorage.getItem(appliedKey) || '[]');
-                } catch {
-                  return [];
-                }
-              })();
-              if (appliedIds.includes(msg.id)) return true;
-              localStorage.setItem(appliedKey, JSON.stringify([...appliedIds.slice(-300), msg.id]));
-
-              const norm = (s: string) =>
-                s
-                  .toUpperCase()
-                  .normalize('NFD')
-                  .replace(/[\u0300-\u036f]/g, '')
-                  .replace(/\b(SENORA|SRA\.?|DON|DOÑA|FINCA)\b/g, '')
-                  .replace(/\s+/g, ' ')
-                  .trim();
-
-              const items = msg.parsed_json?.items ?? [];
-              const targetDate = msg.target_date || msg.parsed_json?.targetDate || operationDate;
-              const partyRaw = (msg.parsed_json?.partyName || msg.sender_name || 'TELEGRAM')
-                .trim()
-                .toUpperCase();
-              const partyNorm = norm(partyRaw);
-              const validColors = new Set<FlowerColorCode>([
-                'BLANCO', 'MORADO', 'LAVENDER', 'FUXIA', 'ROSADO', 'AMARILLO',
-                'APRICO', 'REDISH', 'RUBI', 'BEBE', 'MAUVE', 'BICOLOR', 'ASSORTED', 'MOLUCELLAS',
-              ]);
-
-              // Comando: AGREGAR_CLIENTE (sin duplicar)
-              if (msg.kind === 'AGREGAR_CLIENTE') {
-                const exists = customers.some((c) => {
-                  const cn = norm(c.name);
-                  return cn === partyNorm || cn.includes(partyNorm) || partyNorm.includes(cn);
-                });
-                if (exists) {
-                  notify(`El cliente ${partyRaw} ya existe (no se duplicó).`, 'info');
-                  return true;
-                }
-                setCustomers((prev) => [
-                  ...prev,
-                  {
-                    id: `cust-tg-${Date.now()}`,
-                    user_id: authUserId,
-                    code: `CLI-${String(prev.length + 1).padStart(3, '0')}`,
-                    name: partyRaw,
-                    order_status: 'PROGRAMADO',
-                    is_today_order: false,
-                    is_fixed_order: false,
-                    fixed_days: [],
-                    box_type_id: boxPresets[0]?.id ?? 'HB',
-                    bunches_per_box: 18,
-                    preferred_measure: '70',
-                    presentation: 'EMPAPELADO_PAPEL_CAPUCHON',
-                    demand_by_color_bunches: {},
-                    packing_notes: 'Creado por orden en Telegram',
-                    priority_level: prev.length + 1,
-                    updated_at: new Date().toISOString(),
-                  },
-                ]);
-                notify(`Cliente ${partyRaw} agregado desde Telegram.`, 'success');
-                return true;
-              }
-
-              // Comando: AGREGAR_PROVEEDOR (sin duplicar)
-              if (msg.kind === 'AGREGAR_PROVEEDOR') {
-                const exists = suppliers.some((s) => {
-                  const sn = norm(s.name);
-                  return sn === partyNorm || sn.includes(partyNorm) || partyNorm.includes(sn);
-                });
-                if (exists) {
-                  notify(`El proveedor ${partyRaw} ya existe (no se duplicó).`, 'info');
-                  return true;
-                }
-                setSuppliers((prev) => [
-                  ...prev,
-                  {
-                    id: `sup-tg-${Date.now()}`,
-                    user_id: authUserId,
-                    code: `PROV-${String(prev.length + 1).padStart(3, '0')}`,
-                    name: partyRaw,
-                    supplier_type: 'NO_FIJO',
-                    fixed_days: [],
-                    price_per_measure_json: { '60': 0.38, '65': 0.42, '70': 0.46 },
-                    price_per_color_json: {},
-                    default_price: 0.42,
-                    enabled_colors: ['BLANCO', 'MORADO', 'FUXIA', 'ROSADO'],
-                    phone_whatsapp: '',
-                    manager_name: partyRaw,
-                    notes: 'Creado por orden en Telegram',
-                    is_active: true,
-                    updated_at: new Date().toISOString(),
-                  },
-                ]);
-                notify(`Proveedor ${partyRaw} agregado desde Telegram.`, 'success');
-                return true;
-              }
-
-              if (items.length === 0) return false;
-
-              if (msg.kind === 'PEDIDO_CLIENTE') {
-                setCustomers((prev) => {
-                  const idx = prev.findIndex((c) => {
-                    const cn = norm(c.name);
-                    return cn === partyNorm || cn.includes(partyNorm) || partyNorm.includes(cn);
-                  });
-                  const isToday = targetDate === operationDate;
-                  if (idx >= 0) {
-                    const next = [...prev];
-                    const existing = { ...next[idx] };
-                    const demand = { ...existing.demand_by_color_bunches };
-                    for (const it of items) {
-                      const col = String(it.color || 'BLANCO').toUpperCase() as FlowerColorCode;
-                      if (!validColors.has(col)) continue;
-                      demand[col] = (demand[col] ?? 0) + Math.max(0, Number(it.bunches) || 0);
-                    }
-                    existing.demand_by_color_bunches = demand;
-                    if (isToday) existing.is_today_order = true;
-                    existing.updated_at = new Date().toISOString();
-                    next[idx] = existing;
-                    return next;
-                  }
-                  const demand: Partial<Record<FlowerColorCode, number>> = {};
-                  for (const it of items) {
-                    const col = String(it.color || 'BLANCO').toUpperCase() as FlowerColorCode;
-                    if (!validColors.has(col)) continue;
-                    demand[col] = (demand[col] ?? 0) + Math.max(0, Number(it.bunches) || 0);
-                  }
-                  const newCust: CustomerRecord = {
-                    id: `cust-tg-${Date.now()}`,
-                    user_id: authUserId,
-                    code: `CLI-${String(prev.length + 1).padStart(3, '0')}`,
-                    name: partyRaw,
-                    order_status: isToday ? 'HOY' : 'PROGRAMADO',
-                    is_today_order: isToday,
-                    is_fixed_order: false,
-                    fixed_days: [],
-                    box_type_id: boxPresets[0]?.id ?? 'HB',
-                    bunches_per_box: 18,
-                    preferred_measure: '70',
-                    presentation: 'EMPAPELADO_PAPEL_CAPUCHON',
-                    demand_by_color_bunches: demand,
-                    packing_notes: `Cargado desde Telegram (${targetDate})`,
-                    priority_level: prev.length + 1,
-                    updated_at: new Date().toISOString(),
-                  };
-                  return [...prev, newCust];
-                });
-                notify(`Pedido de ${partyRaw} (${targetDate}) cargado en 1. Pedidos Clientes.`, 'success');
-                return true;
-              }
-
-              if (
-                msg.kind === 'OFERTA_PROVEEDOR' ||
-                msg.kind === 'RESPUESTA_SI' ||
-                msg.kind === 'AGREGAR_EXTRA_PROVEEDOR'
-              ) {
-                let supId = '';
-                const existingSup = suppliers.find((s) => {
-                  const sn = norm(s.name);
-                  return sn === partyNorm || sn.includes(partyNorm) || partyNorm.includes(sn);
-                });
-                if (existingSup) {
-                  supId = existingSup.id;
-                } else {
-                  supId = `sup-tg-${Date.now()}`;
-                  const newSup: SupplierRecord = {
-                    id: supId,
-                    user_id: authUserId,
-                    code: `PROV-${String(suppliers.length + 1).padStart(3, '0')}`,
-                    name: partyRaw,
-                    supplier_type: 'NO_FIJO',
-                    fixed_days: [],
-                    price_per_measure_json: { '60': 0.38, '65': 0.42, '70': 0.46 },
-                    price_per_color_json: {},
-                    default_price: 0.42,
-                    enabled_colors: items
-                      .map((i) => String(i.color || 'BLANCO').toUpperCase() as FlowerColorCode)
-                      .filter((c) => validColors.has(c)),
-                    phone_whatsapp: '',
-                    manager_name: msg.sender_name || partyRaw,
-                    notes: 'Creado automáticamente desde Telegram',
-                    is_active: true,
-                    updated_at: new Date().toISOString(),
-                  };
-                  setSuppliers((prev) => [...prev, newSup]);
-                }
-
-                const qMap: Partial<Record<FlowerColorCode, Partial<Record<StemMeasure, number>>>> = {};
-                let totalBch = 0;
-                for (const it of items) {
-                  const col = String(it.color || 'BLANCO').toUpperCase() as FlowerColorCode;
-                  if (!validColors.has(col)) continue;
-                  const m: StemMeasure =
-                    it.lengthCm === 60 ? '60' : it.lengthCm === 65 ? '65' : '70';
-                  const bch = Math.max(0, Math.round(Number(it.bunches) || 0));
-                  if (!bch) continue;
-                  qMap[col] = { ...(qMap[col] ?? {}), [m]: ((qMap[col] ?? {})[m] ?? 0) + bch };
-                  totalBch += bch;
-                }
-                if (totalBch === 0) return false;
-
-                const isExtra =
-                  msg.kind === 'RESPUESTA_SI' || msg.kind === 'AGREGAR_EXTRA_PROVEEDOR';
-                const newLot: FlowerLotRecord = {
-                  id: `lot-tg-${Date.now()}`,
-                  user_id: authUserId,
-                  operation_date: targetDate,
-                  supplier_id: supId,
-                  is_additional: isExtra,
-                  quality_status: 'BUENO',
-                  quantities_by_measure_json: qMap,
-                  total_bunches: totalBch,
-                  estimated_amount_usd: Number((totalBch * 0.42).toFixed(2)),
-                  notes: `${isExtra ? 'EXTRA ' : ''}Telegram (${targetDate}): ${msg.parsed_json?.summary ?? msg.raw_text.slice(0, 80)}`,
-                  created_at: new Date().toISOString(),
-                  updated_at: new Date().toISOString(),
-                };
-                setLots((prev) => [...prev, newLot]);
-                notify(
-                  `${isExtra ? 'Extra' : 'Oferta'} de ${partyRaw} (${totalBch} bch para ${targetDate}) cargada en 2. Oferta de Proveedores.`,
-                  'success'
-                );
-                return true;
-              }
-              return false;
-            })}
+            onApplyTelegramMessage={applyTelegramMessage}
             onSendCoordinationToSuppliers={async (links: TelegramLinkRow[]) => {
               const missingByColor = engineResult.colorBalances.filter((c) => c.balanceBunches < 0);
               const bySupplier = new Map<string, { name: string; lines: string[]; offeredColors: Set<string> }>();
