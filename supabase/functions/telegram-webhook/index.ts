@@ -219,40 +219,45 @@ Solo devuelve el JSON, sin texto extra.${rawText ? `\nMensaje de texto:\n"""${ra
   }
 
   const modelsToTry = Array.from(
-    new Set(['gemini-2.5-flash', GEMINI_MODEL, 'gemini-3.5-flash-lite'].filter(Boolean))
+    new Set(['gemini-2.5-flash', 'gemini-2.5-flash-lite', GEMINI_MODEL, 'gemini-3.5-flash-lite'].filter(Boolean))
   );
 
   let data: Record<string, unknown> | null = null;
   let usedModel = GEMINI_MODEL;
   let lastError = '';
 
-  for (const model of modelsToTry) {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${GEMINI_KEY}`;
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ parts }],
-        generationConfig: {
-          responseMimeType: 'application/json',
-          temperature: 0.1,
-        },
-      }),
-    });
-
-    if (res.ok) {
-      data = (await res.json()) as Record<string, unknown>;
-      usedModel = model;
-      break;
+  // Hasta 2 rondas con breve pausa para superar picos momentáneos 503/429 de Google
+  for (let round = 0; round < 2 && !data; round++) {
+    if (round > 0) {
+      await new Promise((r) => setTimeout(r, 1500));
     }
+    for (const model of modelsToTry) {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${GEMINI_KEY}`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts }],
+          generationConfig: {
+            responseMimeType: 'application/json',
+            temperature: 0.1,
+          },
+        }),
+      });
 
-    const errText = await res.text();
-    lastError = `${model} HTTP ${res.status}: ${errText.slice(0, 120)}`;
-    // Si es saturación temporal (503/429) o modelo no disponible (404), probar el siguiente modelo
-    if (res.status === 503 || res.status === 429 || res.status === 404) {
-      continue;
+      if (res.ok) {
+        data = (await res.json()) as Record<string, unknown>;
+        usedModel = model;
+        break;
+      }
+
+      const errText = await res.text();
+      lastError = `${model} HTTP ${res.status}: ${errText.slice(0, 120)}`;
+      if (res.status === 503 || res.status === 429 || res.status === 404) {
+        continue;
+      }
+      throw new Error(lastError);
     }
-    throw new Error(lastError);
   }
 
   if (!data) {
