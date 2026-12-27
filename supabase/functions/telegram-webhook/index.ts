@@ -182,7 +182,7 @@ Reglas:
   * 1 HB / media caja / tabaco = 18 bonches
   * 1 QB / cuarto = 12 bonches
   * 1 octavo = 8 bonches
-  * Si especifica "tallos" (ej. "50 tallos"), divide para 25 redondeando (1 bonche = 25 tallos). Si no dice "tallos" (ej. "60 blancos", "10 bl"), son BONCHES directos.
+  * Si no especifica tipo de caja (ej. "60 blancos", "10 bl"), toma el número directo en BONCHES.
 - Medidas válidas en cm: 60, 65 o 70 (si no dice, usa 70).
 
 Devuelve JSON estricto:
