@@ -122,8 +122,7 @@ export default function AdminPage() {
   const [tgMsgs, setTgMsgs] = useState<TelegramMsgRow[]>([]);
   const [requests, setRequests] = useState<LicenseRequestRow[]>([]);
   const [aiUsage, setAiUsage] = useState<AiUsageRow[]>([]);
-  const [downloadUrlWin, setDownloadUrlWin] = useState('');
-  const [downloadUrlMac, setDownloadUrlMac] = useState('');
+  const [supportWhatsapp, setSupportWhatsapp] = useState('0969029183');
   const [msg, setMsg] = useState('');
   const [busyBackupId, setBusyBackupId] = useState<string | null>(null);
 
@@ -159,7 +158,7 @@ export default function AdminPage() {
       supabase
         .from('app_settings')
         .select('key, value')
-        .in('key', ['download_url', 'download_url_win', 'download_url_mac']),
+        .in('key', ['support_whatsapp']),
     ]);
     setLicenses((l.data as License[]) ?? []);
     setDevices((d.data as Device[]) ?? []);
@@ -172,8 +171,7 @@ export default function AdminPage() {
     const settingsMap = Object.fromEntries(
       ((s.data as Array<{ key: string; value: string }> | null) ?? []).map((x) => [x.key, x.value])
     );
-    setDownloadUrlWin(settingsMap.download_url_win ?? '');
-    setDownloadUrlMac(settingsMap.download_url_mac || settingsMap.download_url || '');
+    setSupportWhatsapp(settingsMap.support_whatsapp || '0969029183');
   }, []);
 
   const checkAdmin = useCallback(async () => {
@@ -363,14 +361,12 @@ export default function AdminPage() {
     void loadAll();
   };
 
-  const saveUrl = async () => {
+  const saveConfig = async () => {
     const now = new Date().toISOString();
     const { error } = await supabase.from('app_settings').upsert([
-      { key: 'download_url_win', value: downloadUrlWin.trim(), updated_at: now },
-      { key: 'download_url_mac', value: downloadUrlMac.trim(), updated_at: now },
-      { key: 'download_url', value: downloadUrlMac.trim() || downloadUrlWin.trim(), updated_at: now },
+      { key: 'support_whatsapp', value: supportWhatsapp.trim() || '0969029183', updated_at: now },
     ]);
-    flash(error ? `Error: ${error.message}` : 'Enlaces de descarga (Windows y Mac) guardados.');
+    flash(error ? `Error: ${error.message}` : 'Configuración guardada.');
   };
 
   const byId = Object.fromEntries(licenses.map((l) => [l.id, l]));
@@ -1018,33 +1014,48 @@ export default function AdminPage() {
         {tab === 'config' && (
           <div className={`${card} space-y-4 max-w-2xl`}>
             <div>
+              <h2 className="text-base font-bold text-slate-900">Enlace público para clientes</h2>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Comparte este enlace a tus clientes para que soliciten su código o entren directo al programa (funciona en Windows, Mac y celular, con y sin internet).
+              </p>
+              <div className="flex gap-2 mt-2">
+                <input
+                  readOnly
+                  className={`${input} font-mono text-sm bg-slate-50`}
+                  value="https://floreli-coordinacion.netlify.app/descargar"
+                />
+                <button
+                  type="button"
+                  className={btn}
+                  onClick={() => {
+                    void navigator.clipboard?.writeText('https://floreli-coordinacion.netlify.app/descargar');
+                    flash('Enlace copiado al portapapeles.');
+                  }}
+                >
+                  Copiar
+                </button>
+              </div>
+            </div>
+
+            <div className="border-t border-slate-200 pt-4">
               <label className="text-sm font-semibold block">
-                Enlace de descarga para Windows (.exe / .msi)
+                Número de WhatsApp de activación y soporte
                 <input
                   className={`${input} mt-1 font-normal`}
-                  placeholder="https://github.com/.../Floreli-Coordinacion_1.0.0_x64-setup.exe"
-                  value={downloadUrlWin}
-                  onChange={(e) => setDownloadUrlWin(e.target.value)}
+                  placeholder="0969029183"
+                  value={supportWhatsapp}
+                  onChange={(e) => setSupportWhatsapp(e.target.value)}
                 />
               </label>
             </div>
-            <div>
-              <label className="text-sm font-semibold block">
-                Enlace de descarga para Mac (.dmg)
-                <input
-                  className={`${input} mt-1 font-normal`}
-                  placeholder="https://github.com/.../Floreli-Coordinacion_1.0.0.dmg"
-                  value={downloadUrlMac}
-                  onChange={(e) => setDownloadUrlMac(e.target.value)}
-                />
-              </label>
+
+            <div className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-1">
+              <div><strong>Modo de distribución:</strong> Aplicación Web instalable (PWA) — no requiere instaladores .exe ni .dmg.</div>
+              <div><strong>Offline:</strong> cada equipo trabaja hasta 7 días sin internet y sincroniza al reconectarse.</div>
+              <div><strong>Actualizaciones:</strong> automáticas en cada despliegue de Netlify.</div>
             </div>
-            <p className="text-xs text-slate-500">
-              Compila ambos instaladores automáticamente desde GitHub → Actions →{' '}
-              <strong>Compilar Instaladores (Windows y Mac)</strong>, publica el Release y pega aquí
-              los dos enlaces directos. Solo se entregan a quien valide un código.
-            </p>
-            <button className={btn} onClick={saveUrl}>Guardar enlaces</button>
+
+            <button className={btn} onClick={saveConfig}>Guardar configuración</button>
           </div>
         )}
       </div>
