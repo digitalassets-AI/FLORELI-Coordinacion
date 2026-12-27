@@ -19,6 +19,15 @@ const GEMINI_MODEL = Deno.env.get('GEMINI_MODEL') ?? 'gemini-3.5-flash';
 
 const supabase = createClient(SUPABASE_URL, SERVICE_KEY);
 
+async function sendTelegramTyping(botToken: string, chatId: number) {
+  if (!botToken) return;
+  await fetch(`https://api.telegram.org/bot${botToken}/sendChatAction`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ chat_id: chatId, action: 'typing' }),
+  }).catch(() => undefined);
+}
+
 async function sendTelegram(botToken: string, chatId: number, text: string) {
   if (!botToken) return;
   await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
@@ -219,44 +228,54 @@ Solo devuelve el JSON, sin texto extra.${rawText ? `\nMensaje de texto:\n"""${ra
   }
 
   const modelsToTry = Array.from(
-    new Set(['gemini-2.5-flash', 'gemini-2.5-flash-lite', GEMINI_MODEL, 'gemini-3.5-flash-lite'].filter(Boolean))
+    new Set(['gemini-2.5-flash-lite', 'gemini-2.5-flash', GEMINI_MODEL, 'gemini-3.5-flash-lite'].filter(Boolean))
   );
 
   let data: Record<string, unknown> | null = null;
   let usedModel = GEMINI_MODEL;
   let lastError = '';
 
-  // Hasta 2 rondas con breve pausa para superar picos momentáneos 503/429 de Google
+  // Hasta 2 rondas rápidas con timeout de 8s por intento
   for (let round = 0; round < 2 && !data; round++) {
     if (round > 0) {
-      await new Promise((r) => setTimeout(r, 1500));
+      await new Promise((r) => setTimeout(r, 800));
     }
     for (const model of modelsToTry) {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${GEMINI_KEY}`;
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts }],
-          generationConfig: {
-            responseMimeType: 'application/json',
-            temperature: 0.1,
-          },
-        }),
-      });
-
-      if (res.ok) {
-        data = (await res.json()) as Record<string, unknown>;
-        usedModel = model;
-        break;
+      const genConfig: Record<string, unknown> = {
+        responseMimeType: 'application/json',
+        temperature: 0.1,
+      };
+      if (model.startsWith('gemini-2.5')) {
+        genConfig.thinkingConfig = { thinkingBudget: 0 };
       }
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(8000),
+          body: JSON.stringify({
+            contents: [{ parts }],
+            generationConfig: genConfig,
+          }),
+        });
 
-      const errText = await res.text();
-      lastError = `${model} HTTP ${res.status}: ${errText.slice(0, 120)}`;
-      if (res.status === 503 || res.status === 429 || res.status === 404) {
+        if (res.ok) {
+          data = (await res.json()) as Record<string, unknown>;
+          usedModel = model;
+          break;
+        }
+
+        const errText = await res.text();
+        lastError = `${model} HTTP ${res.status}: ${errText.slice(0, 120)}`;
+        if (res.status === 503 || res.status === 429 || res.status === 404) {
+          continue;
+        }
+        throw new Error(lastError);
+      } catch (e) {
+        lastError = e instanceof Error ? e.message : String(e);
         continue;
       }
-      throw new Error(lastError);
     }
   }
 
@@ -484,6 +503,9 @@ Deno.serve(async (req) => {
       });
       return new Response('OK', { status: 200 });
     }
+
+    // Mostrar indicador "escribiendo..." inmediatamente en Telegram
+    void sendTelegramTyping(botToken, chatId);
 
     // Descargar audio si es nota de voz
     let audio: { b64: string; mimeType: string } | null = null;
