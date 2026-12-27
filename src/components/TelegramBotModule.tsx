@@ -77,6 +77,7 @@ export default function TelegramBotModule({
             m.status === 'pending' &&
             (m.kind === 'AGREGAR_CLIENTE' ||
               m.kind === 'AGREGAR_PROVEEDOR' ||
+              m.kind === 'INSTRUCCION_JEFE' ||
               ((m.kind === 'PEDIDO_CLIENTE' ||
                 m.kind === 'OFERTA_PROVEEDOR' ||
                 m.kind === 'RESPUESTA_SI' ||

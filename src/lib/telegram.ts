@@ -44,6 +44,7 @@ export interface TelegramMessageRow {
     | 'AGREGAR_CLIENTE'
     | 'AGREGAR_PROVEEDOR'
     | 'AGREGAR_EXTRA_PROVEEDOR'
+    | 'INSTRUCCION_JEFE'
     | 'OTRO';
   target_date?: string;
   parsed_json: {
@@ -51,6 +52,8 @@ export interface TelegramMessageRow {
     partyName?: string;
     targetDate?: string;
     summary?: string;
+    isOwner?: boolean;
+    bossAction?: 'MOVER_MANANA' | 'NO_COORDINAR' | 'AVISO';
     items?: TelegramParsedItem[];
   } | null;
   status: 'pending' | 'applied' | 'ignored' | 'sent' | 'error';

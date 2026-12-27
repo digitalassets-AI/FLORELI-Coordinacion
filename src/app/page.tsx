@@ -116,6 +116,9 @@ import {
   LogOut,
   Trash2,
   Building2,
+  Bell,
+  X,
+  RefreshCw,
 } from 'lucide-react';
 
 type ActiveModuleId =
@@ -237,6 +240,50 @@ export default function FlorCoordDesktopApp() {
     text: string;
     type: 'success' | 'warning' | 'info';
   } | null>(null);
+
+  // Avisos e instrucciones del Chat Principal (OWNER) de Telegram
+  const [bossMessages, setBossMessages] = useState<TelegramMessageRow[]>([]);
+  const [bossModalOpen, setBossModalOpen] = useState<boolean>(false);
+  const [bossModalTab, setBossModalTab] = useState<'AVISOS' | 'TODOS'>('AVISOS');
+  const [seenBossMsgIds, setSeenBossMsgIds] = useState<string[]>([]);
+  const [loadingBossMsgs, setLoadingBossMsgs] = useState<boolean>(false);
+
+  const seenBossStorageKey = `florcoord_seen_boss_tg_${authUserId}`;
+
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(seenBossStorageKey) || '[]');
+      if (Array.isArray(saved)) setSeenBossMsgIds(saved);
+    } catch {
+      setSeenBossMsgIds([]);
+    }
+  }, [seenBossStorageKey]);
+
+  const markBossMessagesSeen = useCallback(
+    (ids: string[]) => {
+      if (ids.length === 0) return;
+      setSeenBossMsgIds((prev) => {
+        const merged = Array.from(new Set([...prev, ...ids])).slice(-300);
+        try {
+          localStorage.setItem(seenBossStorageKey, JSON.stringify(merged));
+        } catch {
+          // ignore
+        }
+        return merged;
+      });
+    },
+    [seenBossStorageKey]
+  );
+
+  const bossNotices = useMemo(
+    () => bossMessages.filter((m) => m.kind === 'INSTRUCCION_JEFE' || m.kind === 'OTRO'),
+    [bossMessages]
+  );
+
+  const unreadBossNoticesCount = useMemo(
+    () => bossNotices.filter((m) => !seenBossMsgIds.includes(m.id)).length,
+    [bossNotices, seenBossMsgIds]
+  );
 
   const notify = useCallback(
     (text: string, type: 'success' | 'warning' | 'info' = 'success') => {
@@ -820,6 +867,39 @@ export default function FlorCoordDesktopApp() {
         'APRICO', 'REDISH', 'RUBI', 'BEBE', 'MAUVE', 'BICOLOR', 'ASSORTED', 'MOLUCELLAS',
       ]);
 
+      // Comando: INSTRUCCION_JEFE (avisos del chat principal, ej. "hoy no sale tal cliente -> pasar a mañana" o "hoy no coordinen esto")
+      if (msg.kind === 'INSTRUCCION_JEFE') {
+        const action = msg.parsed_json?.bossAction;
+        if (action === 'MOVER_MANANA' && partyNorm) {
+          let movedName = '';
+          setCustomers((prev) => {
+            const idx = findClosestIndex(prev, partyNorm);
+            if (idx < 0) return prev;
+            const next = [...prev];
+            const existing = { ...next[idx] };
+            movedName = existing.name;
+            existing.is_today_order = false;
+            existing.order_status = 'PROGRAMADO';
+            existing.packing_notes = `${existing.packing_notes ? `${existing.packing_notes} | ` : ''}Pasa para mañana (${targetDate}) por aviso del Chat Principal`;
+            existing.updated_at = new Date().toISOString();
+            next[idx] = existing;
+            return next;
+          });
+          notify(
+            movedName
+              ? `🔔 Aviso del Chat Principal: ${movedName} movido a PARA MAÑANA (no sale hoy).`
+              : `🔔 Nuevo aviso del Chat Principal: ${msg.parsed_json?.summary || msg.raw_text.slice(0, 90)}`,
+            'warning'
+          );
+        } else {
+          notify(
+            `🔔 Nuevo aviso del Chat Principal: ${msg.parsed_json?.summary || msg.raw_text.slice(0, 90)}`,
+            'warning'
+          );
+        }
+        return true;
+      }
+
       // Comando: PEDIDO_CLIENTE o AGREGAR_CLIENTE (con o sin flores)
       if (msg.kind === 'PEDIDO_CLIENTE' || msg.kind === 'AGREGAR_CLIENTE') {
         const isToday = targetDate === operationDate;
@@ -947,11 +1027,37 @@ export default function FlorCoordDesktopApp() {
       }
       return false;
     },
-    [authUserId, boxPresets, operationDate]
+    [authUserId, boxPresets, notify, operationDate]
   );
 
   const applyTelegramRef = React.useRef<((msg: TelegramMessageRow) => Promise<boolean>) | null>(null);
   applyTelegramRef.current = applyTelegramMessage;
+
+  const extractBossMessages = useCallback((rows: TelegramMessageRow[]) => {
+    return rows.filter(
+      (m) =>
+        m.direction === 'in' &&
+        (m.parsed_json?.isOwner === true ||
+          m.kind === 'INSTRUCCION_JEFE' ||
+          m.kind === 'AGREGAR_CLIENTE' ||
+          m.kind === 'AGREGAR_PROVEEDOR' ||
+          m.kind === 'AGREGAR_EXTRA_PROVEEDOR' ||
+          m.kind === 'PEDIDO_CLIENTE')
+    );
+  }, []);
+
+  const refreshBossMessages = useCallback(async () => {
+    if (!getStoredCode()) return;
+    setLoadingBossMsgs(true);
+    try {
+      const latest = await fetchTelegramInbox(100);
+      setBossMessages(extractBossMessages(latest));
+    } catch {
+      // silencioso
+    } finally {
+      setLoadingBossMsgs(false);
+    }
+  }, [extractBossMessages]);
 
   // Sincronización automática de mensajes de Telegram en segundo plano (funciona en cualquier módulo 1..9)
   useEffect(() => {
@@ -961,12 +1067,15 @@ export default function FlorCoordDesktopApp() {
       if (!active || !applyTelegramRef.current) return;
       try {
         const latest = await fetchTelegramInbox(100);
+        if (!active) return;
+        setBossMessages(extractBossMessages(latest));
         const pending = latest.filter(
           (m) =>
             m.direction === 'in' &&
             m.status === 'pending' &&
             (m.kind === 'AGREGAR_CLIENTE' ||
               m.kind === 'AGREGAR_PROVEEDOR' ||
+              m.kind === 'INSTRUCCION_JEFE' ||
               ((m.kind === 'PEDIDO_CLIENTE' ||
                 m.kind === 'OFERTA_PROVEEDOR' ||
                 m.kind === 'RESPUESTA_SI' ||
@@ -987,7 +1096,7 @@ export default function FlorCoordDesktopApp() {
       active = false;
       clearInterval(id);
     };
-  }, [workspaceHydrated]);
+  }, [workspaceHydrated, extractBossMessages]);
 
   // Función para sincronizar cambios guardados sin internet e informes mensuales pendientes hacia Supabase Cloud
   const syncOfflineDataWhenOnline = useCallback(async () => {
@@ -2373,8 +2482,33 @@ export default function FlorCoordDesktopApp() {
             </h1>
           </div>
 
-          {/* Controles esenciales: Estado BD Sin Internet / Online + Fecha + Autenticación */}
+          {/* Controles esenciales: Avisos Chat Principal + Salir */}
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setBossModalOpen(true);
+                void refreshBossMessages();
+              }}
+              title="Ver avisos, instrucciones especiales y mensajes del Chat Principal de Telegram"
+              className={`relative px-2.5 py-1 rounded-lg border text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-all ${
+                unreadBossNoticesCount > 0
+                  ? 'bg-amber-50 border-amber-400 text-amber-900 hover:bg-amber-100 shadow-xs'
+                  : 'bg-white border-[#CBD5E1] text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <Bell
+                className={`w-3.5 h-3.5 ${
+                  unreadBossNoticesCount > 0 ? 'text-amber-600 animate-bounce' : 'text-slate-500'
+                }`}
+              />
+              <span>Avisos Chat Principal</span>
+              {unreadBossNoticesCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-extrabold leading-none">
+                  {unreadBossNoticesCount}
+                </span>
+              )}
+            </button>
             <button
               type="button"
               onClick={() => {
@@ -2424,6 +2558,163 @@ export default function FlorCoordDesktopApp() {
           })}
         </nav>
       </header>
+
+      {/* MODAL DE AVISOS E INSTRUCCIONES DEL CHAT PRINCIPAL (TELEGRAM) */}
+      {bossModalOpen && (
+        <div className="no-print fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-2xl max-h-[82vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 bg-slate-900 text-white flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Bell className="w-5 h-5 text-amber-400" />
+                <div>
+                  <h2 className="text-sm font-extrabold">Avisos y Mensajes del Chat Principal</h2>
+                  <p className="text-[11px] text-slate-300">
+                    Instrucciones especiales (&ldquo;hoy no coordinen&rdquo;, &ldquo;pasa para mañana&rdquo;) y mensajes del controlador
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void refreshBossMessages()}
+                  disabled={loadingBossMsgs}
+                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingBossMsgs ? 'animate-spin' : ''}`} />
+                  Actualizar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBossModalOpen(false)}
+                  className="p-1.5 rounded-lg hover:bg-slate-800 text-slate-300 hover:text-white cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="px-5 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setBossModalTab('AVISOS')}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold cursor-pointer ${
+                    bossModalTab === 'AVISOS'
+                      ? 'bg-amber-600 text-white'
+                      : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  Avisos e Instrucciones ({bossNotices.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBossModalTab('TODOS')}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold cursor-pointer ${
+                    bossModalTab === 'TODOS'
+                      ? 'bg-blue-600 text-white'
+                      : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  Todos los SMS del Chat Principal ({bossMessages.length})
+                </button>
+              </div>
+              {unreadBossNoticesCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => markBossMessagesSeen(bossNotices.map((m) => m.id))}
+                  className="text-xs font-bold text-emerald-700 hover:text-emerald-900 cursor-pointer"
+                >
+                  ✓ Marcar todos como leídos
+                </button>
+              )}
+            </div>
+
+            <div className="p-4 overflow-y-auto space-y-2.5 flex-1 bg-slate-50/50">
+              {(bossModalTab === 'AVISOS' ? bossNotices : bossMessages).length === 0 ? (
+                <div className="text-center py-10 text-sm text-slate-500">
+                  {bossModalTab === 'AVISOS'
+                    ? 'No hay avisos ni instrucciones especiales del Chat Principal todavía.'
+                    : 'Aún no han llegado mensajes del Chat Principal.'}
+                </div>
+              ) : (
+                (bossModalTab === 'AVISOS' ? bossNotices : bossMessages).map((m) => {
+                  const isUnread = !seenBossMsgIds.includes(m.id);
+                  const isNotice = m.kind === 'INSTRUCCION_JEFE' || m.kind === 'OTRO';
+                  const actionBadge =
+                    m.parsed_json?.bossAction === 'MOVER_MANANA'
+                      ? 'PASA PARA MAÑANA'
+                      : m.parsed_json?.bossAction === 'NO_COORDINAR'
+                      ? 'NO COORDINAR HOY'
+                      : m.kind === 'INSTRUCCION_JEFE'
+                      ? 'INSTRUCCIÓN / AVISO'
+                      : m.kind === 'AGREGAR_EXTRA_PROVEEDOR'
+                      ? 'ADICIONAL PROVEEDOR'
+                      : m.kind;
+                  return (
+                    <div
+                      key={m.id}
+                      className={`rounded-xl border p-3.5 transition-all ${
+                        isNotice && isUnread
+                          ? 'bg-amber-50 border-amber-300 shadow-xs'
+                          : 'bg-white border-slate-200'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold ${
+                              m.parsed_json?.bossAction === 'MOVER_MANANA'
+                                ? 'bg-indigo-100 text-indigo-800'
+                                : m.parsed_json?.bossAction === 'NO_COORDINAR'
+                                ? 'bg-red-100 text-red-800'
+                                : isNotice
+                                ? 'bg-amber-200 text-amber-900'
+                                : 'bg-blue-100 text-blue-800'
+                            }`}
+                          >
+                            {actionBadge}
+                          </span>
+                          <span className="text-xs font-bold text-slate-800">{m.sender_name}</span>
+                          {m.parsed_json?.partyName && m.parsed_json.partyName !== m.sender_name && (
+                            <span className="text-xs font-semibold text-slate-500">
+                              → {m.parsed_json.partyName}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className="text-[11px] text-slate-400">
+                            {new Date(m.created_at).toLocaleString('es-EC', {
+                              day: '2-digit',
+                              month: '2-digit',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </span>
+                          {isNotice && isUnread && (
+                            <button
+                              type="button"
+                              onClick={() => markBossMessagesSeen([m.id])}
+                              className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold cursor-pointer"
+                            >
+                              Leído
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <p className="text-sm text-slate-800 whitespace-pre-wrap">{m.raw_text}</p>
+                      {m.parsed_json?.summary && m.parsed_json.summary !== m.raw_text && (
+                        <p className="mt-1 text-xs text-slate-500">
+                          <strong>Resumen IA:</strong> {m.parsed_json.summary}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* NOTIFICACIÓN FLOTANTE SUAVE */}
       {toastMessage && (

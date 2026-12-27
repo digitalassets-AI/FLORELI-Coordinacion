@@ -83,6 +83,7 @@ type MsgKind =
   | 'AGREGAR_CLIENTE'
   | 'AGREGAR_PROVEEDOR'
   | 'AGREGAR_EXTRA_PROVEEDOR'
+  | 'INSTRUCCION_JEFE'
   | 'OTRO';
 
 interface GeminiUsage {
@@ -110,6 +111,8 @@ interface ParsedMessage {
   targetDate: string;
   transcript?: string;
   summary: string;
+  isOwner?: boolean;
+  bossAction?: 'MOVER_MANANA' | 'NO_COORDINAR' | 'AVISO';
   usage?: GeminiUsage;
   items: Array<{
     variety: string;
@@ -178,8 +181,23 @@ function parseTextLocally(
   }
 
   let kind: MsgKind = isOwner ? 'PEDIDO_CLIENTE' : 'OFERTA_PROVEEDOR';
+  let bossAction: ParsedMessage['bossAction'];
   if (!isOwner && items.length === 0 && /\b(no tengo|ya no|solo eso|^no$)\b/.test(norm)) {
     kind = 'RESPUESTA_NO';
+  } else if (isOwner && /\b(adicional|extra)\b/.test(norm) && items.length > 0) {
+    kind = 'AGREGAR_EXTRA_PROVEEDOR';
+  } else if (
+    isOwner &&
+    /\b(no coordinen|no sale|ponerlo para manana|pasa.*para manana|cancela|suspende|aviso|no despachen)\b/.test(
+      norm
+    )
+  ) {
+    kind = 'INSTRUCCION_JEFE';
+    bossAction = /\b(no sale|para manana)\b/.test(norm)
+      ? 'MOVER_MANANA'
+      : /\b(no coordinen|no despachen|cancela|suspende)\b/.test(norm)
+      ? 'NO_COORDINAR'
+      : 'AVISO';
   }
 
   return {
@@ -187,7 +205,9 @@ function parseTextLocally(
     partyName: senderName,
     targetDate,
     transcript: rawText,
-    summary: items.length > 0 ? `${items.length} línea(s) procesadas (modo respaldo)` : rawText.slice(0, 100),
+    summary: items.length > 0 ? `${items.length} línea(s) procesadas (modo respaldo)` : rawText.slice(0, 120),
+    isOwner,
+    bossAction,
     items,
   };
 }
@@ -227,12 +247,16 @@ async function parseWithGemini(params: {
   }
 
   const roleHint = isOwner
-    ? `Este mensaje viene de un CONTROLADOR / JEFE AUTORIZADO. Elige el "kind" exacto:
+    ? `Este mensaje viene del CHAT PRINCIPAL (CONTROLADOR / JEFE AUTORIZADO). Elige el "kind" exacto:
 - Si pide crear/añadir un nuevo proveedor (ej. "añade este proveedor Finca San Juan", "agrega proveedor señora María") -> "AGREGAR_PROVEEDOR" (partyName = nombre del proveedor).
 - Si pide crear/añadir un nuevo cliente (ej. "añade este cliente Jet Fresh", "agrega cliente Flora Export") -> "AGREGAR_CLIENTE" (partyName = nombre del cliente).
-- Si pide añadir flor EXTRA o adicional de un proveedor / señora (ej. "añade extra 10 bl de la señora María", "agrega 15 morado extra de don Carlos") -> "AGREGAR_EXTRA_PROVEEDOR" (partyName = nombre de la señora/proveedor, items = las flores extra).
+- Si pide añadir flor ADICIONAL o EXTRA de un proveedor / señora (ej. "añade adicional de la señora María 20 blancos, 12 amarillos", "añade extra 10 bl de don Carlos", "ponle adicional a Finca X 15 morados") -> "AGREGAR_EXTRA_PROVEEDOR" (partyName = nombre del proveedor/señora, items = TODAS las flores adicionales).
+- Si da una INSTRUCCIÓN ESPECIAL o AVISO diferente a un pedido normal (ej. "de hoy no coordinen esto", "hoy no sale tal cliente, ponerlo para mañana", "cancela el pedido de X", "avisen a la señora María que...", "prioricen X", "cambien la medida de...") -> "INSTRUCCION_JEFE":
+  * Si dice que un cliente NO SALE HOY o pasa PARA MAÑANA -> bossAction = "MOVER_MANANA", partyName = nombre exacto del cliente, targetDate = "${tomorrow}".
+  * Si dice "hoy no coordinen..." / "no despachen..." / "cancela..." -> bossAction = "NO_COORDINAR".
+  * Cualquier otra instrucción, nota o aviso del jefe -> bossAction = "AVISO".
 - Si pide un informe o pregunta qué falta / cómo va la coordinación -> "OTRO".
-- Si envía un pedido de un cliente -> "PEDIDO_CLIENTE" (partyName = nombre del cliente, items = las flores pedidas).`
+- Si envía un pedido normal de un cliente -> "PEDIDO_CLIENTE" (partyName = nombre del cliente, items = las flores pedidas).`
     : `Este mensaje viene del PROVEEDOR "${senderName}":
 - Si ofrece flor normalmente -> "OFERTA_PROVEEDOR".
 - Si responde afirmativamente a un pedido extra (ej. "sí tengo 10 blanco más", "claro te mando 5 morado") -> "RESPUESTA_SI" (incluye las cantidades extra en items).
@@ -283,7 +307,8 @@ Reglas:
 Devuelve JSON estricto:
 {
   "transcript": "texto transcrito si fue audio, o el mismo texto",
-  "kind": "PEDIDO_CLIENTE" | "OFERTA_PROVEEDOR" | "RESPUESTA_SI" | "RESPUESTA_NO" | "AGREGAR_CLIENTE" | "AGREGAR_PROVEEDOR" | "AGREGAR_EXTRA_PROVEEDOR" | "OTRO",
+  "kind": "PEDIDO_CLIENTE" | "OFERTA_PROVEEDOR" | "RESPUESTA_SI" | "RESPUESTA_NO" | "AGREGAR_CLIENTE" | "AGREGAR_PROVEEDOR" | "AGREGAR_EXTRA_PROVEEDOR" | "INSTRUCCION_JEFE" | "OTRO",
+  "bossAction": "MOVER_MANANA" | "NO_COORDINAR" | "AVISO",
   "partyName": "nombre limpio del cliente o proveedor/señora",
   "targetDate": "${today}",
   "summary": "resumen corto en español (1 línea)",
@@ -383,6 +408,7 @@ Solo devuelve el JSON, sin texto extra.${rawText ? `\nMensaje de texto:\n"""${ra
     'AGREGAR_CLIENTE',
     'AGREGAR_PROVEEDOR',
     'AGREGAR_EXTRA_PROVEEDOR',
+    'INSTRUCCION_JEFE',
     'OTRO',
   ];
   const supplierKinds: MsgKind[] = ['OFERTA_PROVEEDOR', 'RESPUESTA_SI', 'RESPUESTA_NO', 'OTRO'];
@@ -398,12 +424,22 @@ Solo devuelve el JSON, sin texto extra.${rawText ? `\nMensaje de texto:\n"""${ra
       ? parsed.targetDate
       : today;
 
+  const rawBossAction = String(parsed.bossAction || '').toUpperCase();
+  const bossAction: ParsedMessage['bossAction'] =
+    kind === 'INSTRUCCION_JEFE'
+      ? rawBossAction === 'MOVER_MANANA' || rawBossAction === 'NO_COORDINAR' || rawBossAction === 'AVISO'
+        ? (rawBossAction as ParsedMessage['bossAction'])
+        : 'AVISO'
+      : undefined;
+
   return {
     kind,
     partyName: String(parsed.partyName || senderName).trim(),
     targetDate,
     transcript: parsed.transcript ? String(parsed.transcript).trim() : rawText,
     summary: String(parsed.summary || 'Mensaje recibido'),
+    isOwner,
+    bossAction,
     usage,
     items: Array.isArray(parsed.items)
       ? parsed.items.map((it) => ({
@@ -705,7 +741,12 @@ Deno.serve(async (req) => {
     } else if (parsed.kind === 'AGREGAR_PROVEEDOR') {
       replyText = `${voicePrefix}✅ Orden recibida: agregar proveedor "${parsed.partyName}" (si ya existe, no se duplicará).`;
     } else if (parsed.kind === 'AGREGAR_EXTRA_PROVEEDOR') {
-      replyText = `${voicePrefix}✅ Extra registrado para "${parsed.partyName}"${dateNote}:${itemsPreview}`;
+      replyText = `${voicePrefix}✅ Adicional registrado para "${parsed.partyName}"${dateNote}:${itemsPreview}`;
+    } else if (parsed.kind === 'INSTRUCCION_JEFE') {
+      replyText =
+        parsed.bossAction === 'MOVER_MANANA'
+          ? `${voicePrefix}⚠️ Aviso registrado: "${parsed.partyName}" pasa para mañana (${parsed.targetDate}). Ya aparece en el botón de Avisos del Chat Principal.`
+          : `${voicePrefix}⚠️ Instrucción registrada en Avisos del Chat Principal: ${parsed.summary}`;
     } else if (parsed.kind === 'RESPUESTA_NO') {
       replyText = `${voicePrefix}👍 Entendido ${contactName}, gracias por avisar. Mantenemos solo lo ya coordinado.`;
     } else if (parsed.kind === 'RESPUESTA_SI') {
