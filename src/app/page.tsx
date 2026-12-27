@@ -748,8 +748,43 @@ export default function FlorCoordDesktopApp() {
           .normalize('NFD')
           .replace(/[\u0300-\u036f]/g, '')
           .replace(/\b(SENORA|SRA\.?|DON|DOÑA|FINCA)\b/g, '')
+          .replace(/[^A-Z0-9 ]+/g, ' ')
           .replace(/\s+/g, ' ')
           .trim();
+
+      // Similitud difusa (Levenshtein + coincidencia parcial) para emparejar nombres mal escritos o pronunciados
+      const similarity = (a: string, b: string): number => {
+        if (!a || !b) return 0;
+        if (a === b) return 1;
+        if (a.length > 2 && b.length > 2 && (a.includes(b) || b.includes(a))) return 0.9;
+        const m = a.length;
+        const n = b.length;
+        const dp: number[] = Array.from({ length: n + 1 }, (_, j) => j);
+        for (let i = 1; i <= m; i++) {
+          let prev = dp[0];
+          dp[0] = i;
+          for (let j = 1; j <= n; j++) {
+            const tmp = dp[j];
+            const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+            dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + cost);
+            prev = tmp;
+          }
+        }
+        return 1 - dp[n] / Math.max(m, n);
+      };
+
+      const findClosestIndex = <T extends { name: string }>(list: T[], targetNorm: string): number => {
+        let bestIdx = -1;
+        let bestScore = 0;
+        list.forEach((item, i) => {
+          const score = similarity(norm(item.name), targetNorm);
+          if (score > bestScore) {
+            bestScore = score;
+            bestIdx = i;
+          }
+        });
+        return bestScore >= 0.65 ? bestIdx : -1;
+      };
 
       const items = msg.parsed_json?.items ?? [];
       const targetDate = msg.target_date || msg.parsed_json?.targetDate || operationDate;
@@ -773,10 +808,7 @@ export default function FlorCoordDesktopApp() {
         }
 
         setCustomers((prev) => {
-          const idx = prev.findIndex((c) => {
-            const cn = norm(c.name);
-            return cn === partyNorm || (partyNorm.length > 2 && (cn.includes(partyNorm) || partyNorm.includes(cn)));
-          });
+          const idx = findClosestIndex(prev, partyNorm);
           if (idx >= 0) {
             if (msg.kind === 'AGREGAR_CLIENTE' && items.length === 0) return prev;
             const next = [...prev];
@@ -825,10 +857,8 @@ export default function FlorCoordDesktopApp() {
         msg.kind === 'AGREGAR_EXTRA_PROVEEDOR'
       ) {
         let supId = '';
-        const existingSup = suppliers.find((s) => {
-          const sn = norm(s.name);
-          return sn === partyNorm || (partyNorm.length > 2 && (sn.includes(partyNorm) || partyNorm.includes(sn)));
-        });
+        const supIdx = findClosestIndex(suppliers, partyNorm);
+        const existingSup = supIdx >= 0 ? suppliers[supIdx] : undefined;
         if (existingSup) {
           supId = existingSup.id;
         } else {

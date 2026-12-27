@@ -131,8 +131,11 @@ async function parseWithGemini(params: {
   senderName: string;
   today: string;
   tomorrow: string;
+  knownCustomers?: string[];
+  knownSuppliers?: string[];
 }): Promise<ParsedMessage> {
-  const { rawText, audio, isOwner, senderName, today, tomorrow } = params;
+  const { rawText, audio, isOwner, senderName, today, tomorrow, knownCustomers, knownSuppliers } =
+    params;
   if (!GEMINI_KEY) {
     return {
       kind: isOwner ? 'PEDIDO_CLIENTE' : 'OFERTA_PROVEEDOR',
@@ -155,9 +158,21 @@ async function parseWithGemini(params: {
 - Si responde afirmativamente a un pedido extra (ej. "sí tengo 10 blanco más", "claro te mando 5 morado") -> "RESPUESTA_SI" (incluye las cantidades extra en items).
 - Si responde negativamente (ej. "no tengo más", "ya no me queda", "solo eso", "no") -> "RESPUESTA_NO" (items vacío).`;
 
+  const knownBlock = [
+    knownCustomers && knownCustomers.length > 0
+      ? `- Clientes ya registrados en esta finca: ${knownCustomers.slice(0, 80).join(', ')}`
+      : '',
+    knownSuppliers && knownSuppliers.length > 0
+      ? `- Proveedores ya registrados en esta finca: ${knownSuppliers.slice(0, 80).join(', ')}`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
   const prompt = `Eres el asistente de Floreli Coordinación (software florícola de Ecuador).
 Fecha de HOY: ${today}. Fecha de MAÑANA: ${tomorrow}.
 ${roleHint}
+${knownBlock ? `\nCatálogo actual de esta finca:\n${knownBlock}\n- REGLA DE NOMBRES: Si el audio o texto pronuncia o escribe mal un nombre (ej. "Blon Garden" -> "BLOOM GARDEN", "Yefresh" -> "JET FRESH"), busca el nombre más parecido en el catálogo actual y pon EXACTAMENTE ese nombre en "partyName". Solo devuelve un nombre nuevo si NO se parece a ninguno o si pide explícitamente agregar uno nuevo.` : ''}
 
 Reglas:
 - Si recibes un AUDIO, primero transcríbelo fielmente en español en el campo "transcript" y analiza ese contenido.
@@ -478,6 +493,27 @@ Deno.serve(async (req) => {
     let status: 'pending' | 'applied' | 'error' = 'pending';
     let errorText = '';
 
+    // Cargar catálogo actual de clientes y proveedores de esta finca para emparejar nombres parecidos
+    let knownCustomers: string[] = [];
+    let knownSuppliers: string[] = [];
+    if (licenseId) {
+      const { data: wsRow } = await supabase
+        .from('license_workspaces')
+        .select('workspace_json')
+        .eq('license_id', licenseId)
+        .maybeSingle();
+      const ws = (wsRow?.workspace_json ?? {}) as {
+        customers?: Array<{ name?: string }>;
+        suppliers?: Array<{ name?: string }>;
+      };
+      if (Array.isArray(ws.customers)) {
+        knownCustomers = ws.customers.map((c) => String(c.name ?? '').trim()).filter(Boolean);
+      }
+      if (Array.isArray(ws.suppliers)) {
+        knownSuppliers = ws.suppliers.map((s) => String(s.name ?? '').trim()).filter(Boolean);
+      }
+    }
+
     try {
       parsed = await parseWithGemini({
         rawText,
@@ -486,6 +522,8 @@ Deno.serve(async (req) => {
         senderName: contactName,
         today,
         tomorrow,
+        knownCustomers,
+        knownSuppliers,
       });
 
       if (parsed.usage && licenseId) {
