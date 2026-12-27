@@ -121,6 +121,77 @@ interface ParsedMessage {
   }>;
 }
 
+// Respaldo determinístico local (0 API) para texto si Gemini está saturado (429/503) en horas pico
+function parseTextLocally(
+  rawText: string,
+  isOwner: boolean,
+  senderName: string,
+  today: string,
+  tomorrow: string
+): ParsedMessage {
+  const norm = rawText.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const targetDate = /\bmanana\b/.test(norm) ? tomorrow : today;
+  const cmMatch = norm.match(/\b(60|65|70)\s*cm?\b/);
+  const defaultCm = cmMatch ? Number(cmMatch[1]) : 70;
+
+  const colorMap: Array<[RegExp, string]> = [
+    [/\b(blancos?|blando|bl)\b/, 'BLANCO'],
+    [/\b(morados?|mor)\b/, 'MORADO'],
+    [/\b(lavender|lavandas?|lilas?|lav)\b/, 'LAVENDER'],
+    [/\b(fuxias?|fucsias?|fux)\b/, 'FUXIA'],
+    [/\b(rosados?|rosas?|ros)\b/, 'ROSADO'],
+    [/\b(amarillos?|ama)\b/, 'AMARILLO'],
+    [/\b(apricos?|apricot|duraznos?|apr)\b/, 'APRICO'],
+    [/\b(redish|rojos?|red)\b/, 'REDISH'],
+    [/\b(rubis?|rub)\b/, 'RUBI'],
+    [/\b(bebes?|bb)\b/, 'BEBE'],
+    [/\b(mauves?|mau)\b/, 'MAUVE'],
+    [/\b(bicolores?|bicolor|bic)\b/, 'BICOLOR'],
+    [/\b(assorted|surtidos?|variados?)\b/, 'ASSORTED'],
+    [/\b(molucelas?|mosucelas?|molucellas?|moluselas?|moluccellas?)\b/, 'MOLUCELLAS'],
+  ];
+
+  const items: ParsedMessage['items'] = [];
+  const rx = /(\d+)\s*(hb|qb|eb|tabacos?|octavos?|bonches?|bch)?\s*(?:de\s+)?([a-zñáéíóú]+)/gi;
+  let m: RegExpExecArray | null;
+  while ((m = rx.exec(norm)) !== null) {
+    const qty = Number(m[1]);
+    if (!qty || qty <= 0) continue;
+    const unit = (m[2] || '').toLowerCase();
+    const word = m[3];
+    const foundColor = colorMap.find(([re]) => re.test(word))?.[1];
+    if (!foundColor) continue;
+    const mult =
+      unit === 'hb' || unit.startsWith('tabaco')
+        ? 18
+        : unit === 'qb'
+        ? 12
+        : unit.startsWith('octavo') || unit === 'eb'
+        ? 8
+        : 1;
+    items.push({
+      variety: 'FLOR',
+      color: foundColor,
+      lengthCm: defaultCm,
+      bunches: qty * mult,
+    });
+  }
+
+  let kind: MsgKind = isOwner ? 'PEDIDO_CLIENTE' : 'OFERTA_PROVEEDOR';
+  if (!isOwner && items.length === 0 && /\b(no tengo|ya no|solo eso|^no$)\b/.test(norm)) {
+    kind = 'RESPUESTA_NO';
+  }
+
+  return {
+    kind,
+    partyName: senderName,
+    targetDate,
+    transcript: rawText,
+    summary: items.length > 0 ? `${items.length} línea(s) procesadas (modo respaldo)` : rawText.slice(0, 100),
+    items,
+  };
+}
+
 function isStatusQuery(text: string): boolean {
   const t = text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
   return (
@@ -581,16 +652,22 @@ Deno.serve(async (req) => {
 
       if (parsed.kind === 'RESPUESTA_NO') status = 'applied';
     } catch (err) {
-      parsed = {
-        kind: isOwner ? 'PEDIDO_CLIENTE' : 'OFERTA_PROVEEDOR',
-        partyName: contactName,
-        targetDate: today,
-        transcript: rawText || '[Audio]',
-        summary: rawText ? rawText.slice(0, 120) : 'Audio recibido (error al transcribir)',
-        items: [],
-      };
-      status = 'error';
-      errorText = err instanceof Error ? err.message : String(err);
+      if (rawText && !audio) {
+        parsed = parseTextLocally(rawText, isOwner, contactName, today, tomorrow);
+        status = parsed.kind === 'RESPUESTA_NO' ? 'applied' : 'pending';
+        errorText = '';
+      } else {
+        parsed = {
+          kind: isOwner ? 'PEDIDO_CLIENTE' : 'OFERTA_PROVEEDOR',
+          partyName: contactName,
+          targetDate: today,
+          transcript: rawText || '[Audio]',
+          summary: rawText ? rawText.slice(0, 120) : 'Audio recibido (error al transcribir)',
+          items: [],
+        };
+        status = 'error';
+        errorText = err instanceof Error ? err.message : String(err);
+      }
     }
 
     const storedText = parsed.transcript || rawText || '[Nota de voz]';

@@ -749,6 +749,9 @@ export default function FlorCoordDesktopApp() {
     boxPresets,
   ]);
 
+  const suppliersRef = React.useRef<SupplierRecord[]>(suppliers);
+  suppliersRef.current = suppliers;
+
   const applyTelegramMessage = useCallback(
     async (msg: TelegramMessageRow): Promise<boolean> => {
       const appliedKey = `florcoord_applied_tg_ids_${authUserId}`;
@@ -877,8 +880,9 @@ export default function FlorCoordDesktopApp() {
         msg.kind === 'AGREGAR_EXTRA_PROVEEDOR'
       ) {
         let supId = '';
-        const supIdx = findClosestIndex(suppliers, partyNorm);
-        const existingSup = supIdx >= 0 ? suppliers[supIdx] : undefined;
+        const currentSups = suppliersRef.current;
+        const supIdx = findClosestIndex(currentSups, partyNorm);
+        const existingSup = supIdx >= 0 ? currentSups[supIdx] : undefined;
         if (existingSup) {
           supId = existingSup.id;
         } else {
@@ -886,7 +890,7 @@ export default function FlorCoordDesktopApp() {
           const newSup: SupplierRecord = {
             id: supId,
             user_id: authUserId,
-            code: `PROV-${String(suppliers.length + 1).padStart(3, '0')}`,
+            code: `PROV-${String(currentSups.length + 1).padStart(3, '0')}`,
             name: partyRaw,
             supplier_type: 'NO_FIJO',
             fixed_days: [],
@@ -902,7 +906,10 @@ export default function FlorCoordDesktopApp() {
             is_active: true,
             updated_at: new Date().toISOString(),
           };
-          setSuppliers((prev) => [...prev, newSup]);
+          suppliersRef.current = [...currentSups, newSup];
+          setSuppliers((prev) =>
+            prev.some((s) => s.id === supId) ? prev : [...prev, newSup]
+          );
         }
 
         if (items.length === 0) return msg.kind === 'AGREGAR_PROVEEDOR';
@@ -940,7 +947,7 @@ export default function FlorCoordDesktopApp() {
       }
       return false;
     },
-    [authUserId, boxPresets, operationDate, suppliers]
+    [authUserId, boxPresets, operationDate]
   );
 
   const applyTelegramRef = React.useRef<((msg: TelegramMessageRow) => Promise<boolean>) | null>(null);
@@ -953,7 +960,7 @@ export default function FlorCoordDesktopApp() {
     const poll = async () => {
       if (!active || !applyTelegramRef.current) return;
       try {
-        const latest = await fetchTelegramInbox(30);
+        const latest = await fetchTelegramInbox(100);
         const pending = latest.filter(
           (m) =>
             m.direction === 'in' &&

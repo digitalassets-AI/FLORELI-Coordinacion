@@ -1022,13 +1022,21 @@ export default function AdminPage() {
                 <input
                   readOnly
                   className={`${input} font-mono text-sm bg-slate-50`}
-                  value="https://floreli-coordinacion.netlify.app/descargar"
+                  value={
+                    typeof window !== 'undefined'
+                      ? `${window.location.origin}/descargar`
+                      : 'https://floreli-coordinacion-digital-assets1.vercel.app/descargar'
+                  }
                 />
                 <button
                   type="button"
                   className={btn}
                   onClick={() => {
-                    void navigator.clipboard?.writeText('https://floreli-coordinacion.netlify.app/descargar');
+                    const shareUrl =
+                      typeof window !== 'undefined'
+                        ? `${window.location.origin}/descargar`
+                        : 'https://floreli-coordinacion-digital-assets1.vercel.app/descargar';
+                    void navigator.clipboard?.writeText(shareUrl);
                     flash('Enlace copiado al portapapeles.');
                   }}
                 >
@@ -1052,7 +1060,7 @@ export default function AdminPage() {
             <div className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-1">
               <div><strong>Modo de distribución:</strong> Aplicación Web instalable (PWA) — no requiere instaladores .exe ni .dmg.</div>
               <div><strong>Offline:</strong> cada equipo trabaja hasta 7 días sin internet y sincroniza al reconectarse.</div>
-              <div><strong>Actualizaciones:</strong> automáticas en cada despliegue de Netlify.</div>
+              <div><strong>Actualizaciones:</strong> automáticas en cada despliegue de Vercel/GitHub.</div>
             </div>
 
             <button className={btn} onClick={saveConfig}>Guardar configuración</button>
