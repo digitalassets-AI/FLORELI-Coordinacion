@@ -32,11 +32,24 @@ export default function LicenseGate({ children }: { children: React.ReactNode })
       return;
     }
     let cancelled = false;
-    checkStoredLicense().then((s) => {
-      if (!cancelled) setState(s === 'valid' ? 'ok' : 'locked');
-    });
+    const verify = () => {
+      checkStoredLicense().then((s) => {
+        if (!cancelled) setState(s === 'valid' ? 'ok' : 'locked');
+      });
+    };
+    verify();
+    // Re-verificar cada 60s y al volver a la pestaña para aplicar cierres de sesión desde /admin
+    const interval = setInterval(() => {
+      if (navigator.onLine) verify();
+    }, 60_000);
+    const onFocus = () => {
+      if (navigator.onLine) verify();
+    };
+    window.addEventListener('focus', onFocus);
     return () => {
       cancelled = true;
+      clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
     };
   }, [exempt]);
 

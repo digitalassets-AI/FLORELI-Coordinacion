@@ -135,6 +135,13 @@ export default function AdminPage() {
   const [fDevices, setFDevices] = useState(1);
   const [fDays, setFDays] = useState('');
 
+  // Edición de licencia existente
+  const [editId, setEditId] = useState<string | null>(null);
+  const [editCustomer, setEditCustomer] = useState('');
+  const [editContact, setEditContact] = useState('');
+  const [editMaxDevices, setEditMaxDevices] = useState(1);
+  const [editExpires, setEditExpires] = useState('');
+
   const loadAll = useCallback(async () => {
     const [l, d, dl, bk, tgl, tgm, rq, ai, s] = await Promise.all([
       supabase.from('licenses').select('*').order('created_at', { ascending: false }),
@@ -239,8 +246,53 @@ export default function AdminPage() {
   };
 
   const removeDevice = async (id: string) => {
-    if (!confirm('¿Liberar este equipo? Podrá activarse otro en su lugar.')) return;
+    if (!confirm('¿Cerrar sesión en este equipo? Tendrá que volver a ingresar el código.')) return;
     await supabase.from('license_devices').delete().eq('id', id);
+    flash('Sesión cerrada en ese equipo.');
+    void loadAll();
+  };
+
+  const kickAllDevicesForLicense = async (l: License) => {
+    if (!confirm(`¿Cerrar TODAS las sesiones abiertas de ${l.customer_name || l.code}?`)) return;
+    const { error } = await supabase.from('license_devices').delete().eq('license_id', l.id);
+    if (error) flash(`Error: ${error.message}`);
+    else flash(`Sesiones cerradas para ${l.customer_name || l.code}.`);
+    void loadAll();
+  };
+
+  const kickAllDevicesGlobal = async () => {
+    if (!confirm('¿Cerrar TODAS las sesiones abiertas de TODAS las empresas ahora?')) return;
+    const ids = devices.map((d) => d.id);
+    if (ids.length === 0) return;
+    const { error } = await supabase.from('license_devices').delete().in('id', ids);
+    if (error) flash(`Error: ${error.message}`);
+    else flash(`Se cerraron ${ids.length} sesión(es) abiertas.`);
+    void loadAll();
+  };
+
+  const startEditLicense = (l: License) => {
+    setEditId(l.id);
+    setEditCustomer(l.customer_name || '');
+    setEditContact(l.contact || '');
+    setEditMaxDevices(l.max_devices || 1);
+    setEditExpires(l.expires_at ? l.expires_at.slice(0, 10) : '');
+  };
+
+  const saveEditLicense = async (id: string) => {
+    const maxDev = Math.max(1, Math.min(50, Number(editMaxDevices) || 1));
+    const expiresIso = editExpires ? new Date(`${editExpires}T23:59:59Z`).toISOString() : null;
+    const { error } = await supabase
+      .from('licenses')
+      .update({
+        customer_name: editCustomer.trim(),
+        contact: editContact.trim(),
+        max_devices: maxDev,
+        expires_at: expiresIso,
+      })
+      .eq('id', id);
+    if (error) return flash(`Error: ${error.message}`);
+    setEditId(null);
+    flash('Permisos de licencia actualizados.');
     void loadAll();
   };
 
@@ -572,27 +624,94 @@ export default function AdminPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {licenses.map((l) => (
-                    <tr key={l.id} className="border-b align-top">
-                      <td className="py-2 font-mono">
-                        <button title="Copiar" onClick={() => { void navigator.clipboard?.writeText(l.code); flash('Código copiado.'); }}>
-                          {l.code}
-                        </button>
-                      </td>
-                      <td>{l.customer_name || '—'}<div className="text-xs text-slate-500">{l.contact}</div></td>
-                      <td>{l.status === 'available' ? 'Sin usar' : l.status === 'active' ? 'Activa' : 'Revocada'}</td>
-                      <td>{devices.filter((d) => d.license_id === l.id).length}/{l.max_devices}</td>
-                      <td>{l.expires_at ? fmt(l.expires_at) : 'Nunca'}</td>
-                      <td className="space-x-2 whitespace-nowrap">
-                        {l.status !== 'revoked' ? (
-                          <button className="text-red-700 underline" onClick={() => setStatus(l.id, 'revoked')}>Revocar</button>
-                        ) : (
-                          <button className="text-teal-700 underline" onClick={() => setStatus(l.id, 'available')}>Reactivar</button>
-                        )}
-                        <button className="text-slate-500 underline" onClick={() => removeLicense(l)}>Eliminar</button>
-                      </td>
-                    </tr>
-                  ))}
+                  {licenses.map((l) => {
+                    const editing = editId === l.id;
+                    const devCount = devices.filter((d) => d.license_id === l.id).length;
+                    return (
+                      <tr key={l.id} className="border-b align-top">
+                        <td className="py-2 font-mono">
+                          <button title="Copiar" onClick={() => { void navigator.clipboard?.writeText(l.code); flash('Código copiado.'); }}>
+                            {l.code}
+                          </button>
+                        </td>
+                        <td>
+                          {editing ? (
+                            <div className="space-y-1">
+                              <input
+                                className="border border-slate-300 rounded px-2 py-1 text-xs w-44 bg-white"
+                                value={editCustomer}
+                                onChange={(e) => setEditCustomer(e.target.value)}
+                                placeholder="Empresa"
+                              />
+                              <input
+                                className="border border-slate-300 rounded px-2 py-1 text-xs w-44 bg-white block"
+                                value={editContact}
+                                onChange={(e) => setEditContact(e.target.value)}
+                                placeholder="Contacto"
+                              />
+                            </div>
+                          ) : (
+                            <>
+                              {l.customer_name || '—'}
+                              <div className="text-xs text-slate-500">{l.contact}</div>
+                            </>
+                          )}
+                        </td>
+                        <td>{l.status === 'available' ? 'Sin usar' : l.status === 'active' ? 'Activa' : 'Revocada'}</td>
+                        <td>
+                          {editing ? (
+                            <input
+                              type="number"
+                              min={1}
+                              max={50}
+                              value={editMaxDevices}
+                              onChange={(e) => setEditMaxDevices(Number(e.target.value))}
+                              className="border border-slate-300 rounded px-2 py-1 text-xs w-16 bg-white"
+                            />
+                          ) : (
+                            `${devCount}/${l.max_devices}`
+                          )}
+                        </td>
+                        <td>
+                          {editing ? (
+                            <input
+                              type="date"
+                              value={editExpires}
+                              onChange={(e) => setEditExpires(e.target.value)}
+                              className="border border-slate-300 rounded px-2 py-1 text-xs bg-white"
+                            />
+                          ) : l.expires_at ? (
+                            fmt(l.expires_at)
+                          ) : (
+                            'Nunca'
+                          )}
+                        </td>
+                        <td className="space-x-2 whitespace-nowrap text-xs">
+                          {editing ? (
+                            <>
+                              <button className="text-teal-700 font-semibold underline" onClick={() => void saveEditLicense(l.id)}>Guardar</button>
+                              <button className="text-slate-500 underline" onClick={() => setEditId(null)}>Cancelar</button>
+                            </>
+                          ) : (
+                            <>
+                              <button className="text-teal-700 font-semibold underline" onClick={() => startEditLicense(l)}>Editar</button>
+                              {devCount > 0 && (
+                                <button className="text-amber-700 underline" onClick={() => void kickAllDevicesForLicense(l)}>
+                                  Cerrar sesiones ({devCount})
+                                </button>
+                              )}
+                              {l.status !== 'revoked' ? (
+                                <button className="text-red-700 underline" onClick={() => setStatus(l.id, 'revoked')}>Revocar</button>
+                              ) : (
+                                <button className="text-teal-700 underline" onClick={() => setStatus(l.id, 'available')}>Reactivar</button>
+                              )}
+                              <button className="text-slate-500 underline" onClick={() => removeLicense(l)}>Eliminar</button>
+                            </>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                   {licenses.length === 0 && (
                     <tr><td colSpan={6} className="py-4 text-slate-500">Aún no hay licencias.</td></tr>
                   )}
@@ -622,27 +741,47 @@ export default function AdminPage() {
         )}
 
         {tab === 'dispositivos' && (
-          <div className={`${card} overflow-x-auto`}>
-            <table className="w-full text-sm">
-              <thead><tr className="text-left text-slate-600 border-b"><th className="py-2">Cliente</th><th>Código</th><th>Equipo</th><th>Versión</th><th>Primera vez</th><th>Última vez</th><th></th></tr></thead>
-              <tbody>
-                {devices.map((d) => {
-                  const recent = new Date(d.last_seen).getTime() > weekAgo;
-                  return (
-                    <tr key={d.id} className="border-b">
-                      <td className="py-2">{byId[d.license_id]?.customer_name || '—'}</td>
-                      <td className="font-mono">{byId[d.license_id]?.code ?? '—'}</td>
-                      <td>{d.device_label}</td>
-                      <td>{d.app_version}</td>
-                      <td>{fmt(d.first_seen)}</td>
-                      <td className={recent ? 'text-teal-700 font-semibold' : 'text-slate-500'}>{fmt(d.last_seen)}</td>
-                      <td><button className="text-red-700 underline" onClick={() => removeDevice(d.id)}>Liberar</button></td>
-                    </tr>
-                  );
-                })}
-                {devices.length === 0 && <tr><td colSpan={7} className="py-4 text-slate-500">Nadie ha activado el programa todavía.</td></tr>}
-              </tbody>
-            </table>
+          <div className="space-y-3">
+            <div className={`${card} flex flex-wrap items-center justify-between gap-2 text-sm`}>
+              <span className="text-slate-700">
+                Sesiones abiertas actualmente: <strong>{devices.length}</strong>. Al cerrar una sesión,
+                ese equipo se bloquea automáticamente en menos de 1 minuto.
+              </span>
+              {devices.length > 0 && (
+                <button
+                  onClick={() => void kickAllDevicesGlobal()}
+                  className="px-3 py-1.5 rounded-lg bg-red-700 hover:bg-red-800 text-white text-xs font-semibold"
+                >
+                  Cerrar todas las sesiones abiertas
+                </button>
+              )}
+            </div>
+            <div className={`${card} overflow-x-auto`}>
+              <table className="w-full text-sm">
+                <thead><tr className="text-left text-slate-600 border-b"><th className="py-2">Cliente</th><th>Código</th><th>Equipo</th><th>Versión</th><th>Primera vez</th><th>Última vez</th><th></th></tr></thead>
+                <tbody>
+                  {devices.map((d) => {
+                    const recent = new Date(d.last_seen).getTime() > weekAgo;
+                    return (
+                      <tr key={d.id} className="border-b">
+                        <td className="py-2">{byId[d.license_id]?.customer_name || '—'}</td>
+                        <td className="font-mono">{byId[d.license_id]?.code ?? '—'}</td>
+                        <td>{d.device_label}</td>
+                        <td>{d.app_version}</td>
+                        <td>{fmt(d.first_seen)}</td>
+                        <td className={recent ? 'text-teal-700 font-semibold' : 'text-slate-500'}>{fmt(d.last_seen)}</td>
+                        <td>
+                          <button className="text-red-700 font-semibold underline text-xs" onClick={() => removeDevice(d.id)}>
+                            Cerrar sesión
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {devices.length === 0 && <tr><td colSpan={7} className="py-4 text-slate-500">Nadie tiene sesión abierta todavía.</td></tr>}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
 
