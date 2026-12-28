@@ -223,12 +223,19 @@ function parseTextLocally(
 }
 
 function isStatusQuery(text: string): boolean {
-  const t = text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+  const t = text
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[.,;:!?¿¡]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (/\bno\s+coordin/.test(t)) return false;
   return (
     t.startsWith('/estado') ||
     t.startsWith('/informe') ||
     t.startsWith('/faltan') ||
-    /\b(que falta|cuanto falta|cuantos colores faltan|como vamos|como esta la coordinacion|estado de coordinacion|informe|resumen|faltantes)\b/.test(
+    /\b(que falta|cuanto falta|cuantos colores faltan|como vamos|como va|como esta|estado de|informe|resumen|faltantes|coordina|coordinacion)\b/.test(
       t
     )
   );
@@ -683,8 +690,11 @@ Deno.serve(async (req) => {
         });
       }
 
-      // Si el Jefe preguntó estado por nota de voz
-      if (isOwner && parsed.transcript && isStatusQuery(parsed.transcript)) {
+      // Si el Jefe preguntó estado (por texto o por nota de voz) o Gemini lo clasificó como consulta OTRO
+      if (
+        isOwner &&
+        (parsed.kind === 'OTRO' || (parsed.transcript && isStatusQuery(parsed.transcript)))
+      ) {
         const { data: snap } = await supabase
           .from('coordination_snapshots')
           .select('summary_text')
