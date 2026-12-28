@@ -706,12 +706,55 @@ export default function FlorCoordDesktopApp() {
         missingByColor[c.color] = Math.abs(c.balanceBunches);
       }
       const totalMissing = missingItems.reduce((acc, c) => acc + Math.abs(c.balanceBunches), 0);
+      const opDayLabel = getWeekdayNameForDate(operationDate);
       const lines = [
-        `📊 INFORME DE COORDINACIÓN — ${company.companyName || 'FLORELI'} (${operationDate})`,
+        `📊 INFORME DE COORDINACIÓN — ${company.companyName || 'FLORELI'} (${opDayLabel} ${operationDate})`,
         `• Pedido total: ${engineResult.totalDemandBunches} bch`,
         `• Oferta recibida: ${engineResult.totalSupplyBunches} bch`,
         `• Cubierto: ${engineResult.totalAssignedBunches} bch | Faltan: ${totalMissing} bch`,
       ];
+
+      // Detalle de qué colores y bonches ha dado cada proveedor hoy
+      const todayLotsForReport = lots.filter((l) => l.operation_date === operationDate);
+      if (todayLotsForReport.length > 0) {
+        const supTotals = new Map<
+          string,
+          { name: string; total: number; byColor: Map<string, number> }
+        >();
+        for (const lot of todayLotsForReport) {
+          const sup =
+            suppliers.find((s) => s.id === lot.supplier_id) ??
+            suppliers.find((s) => s.code === lot.supplier_id);
+          const supKey = sup?.id ?? lot.supplier_id;
+          const supName = sup?.name ?? 'PROVEEDOR';
+          let entry = supTotals.get(supKey);
+          if (!entry) {
+            entry = { name: supName, total: 0, byColor: new Map() };
+            supTotals.set(supKey, entry);
+          }
+          for (const cDef of FLOWER_COLORS) {
+            const mMap = lot.quantities_by_measure_json?.[cDef.code];
+            if (!mMap) continue;
+            const qty = (mMap['70'] ?? 0) + (mMap['65'] ?? 0) + (mMap['60'] ?? 0);
+            if (qty > 0) {
+              entry.byColor.set(cDef.label, Number(((entry.byColor.get(cDef.label) ?? 0) + qty).toFixed(1)));
+              entry.total = Number((entry.total + qty).toFixed(1));
+            }
+          }
+        }
+        const supLines = Array.from(supTotals.values())
+          .filter((e) => e.total > 0)
+          .map((e) => {
+            const colorsStr = Array.from(e.byColor.entries())
+              .map(([lbl, q]) => `${lbl} ${q}`)
+              .join(', ');
+            return `• ${e.name} (${e.total} bch): ${colorsStr}`;
+          });
+        if (supLines.length > 0) {
+          lines.push('', '🚚 Flor dada por cada proveedor hoy:', ...supLines);
+        }
+      }
+
       if (missingItems.length > 0) {
         lines.push('', '🔴 Colores faltantes:');
         for (const c of missingItems) {
@@ -744,7 +787,7 @@ export default function FlorCoordDesktopApp() {
       }).catch(() => undefined);
     }, 500);
     return () => clearTimeout(timer);
-  }, [workspaceHydrated, engineResult, company.companyName, operationDate]);
+  }, [workspaceHydrated, engineResult, company.companyName, operationDate, lots, suppliers]);
 
   // Cierre automático del día anterior y apertura de nueva coordinación a las 05:00 AM (Ecuador)
   const dailyRolloverStateRef = React.useRef({
