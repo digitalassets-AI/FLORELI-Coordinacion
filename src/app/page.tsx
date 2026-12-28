@@ -895,7 +895,6 @@ export default function FlorCoordDesktopApp() {
             ...c,
             is_today_order: false,
             order_status: 'PROGRAMADO',
-            demand_by_color_bunches: {},
             packing_notes: cleanNotes,
             updated_at: new Date().toISOString(),
           };
@@ -1120,7 +1119,10 @@ export default function FlorCoordDesktopApp() {
             if (msg.kind === 'AGREGAR_CLIENTE' && items.length === 0) return prev;
             const next = [...prev];
             const existing = { ...next[idx] };
-            const demand = { ...existing.demand_by_color_bunches };
+            const alreadyActiveToday = isCustomerShippingToday(existing, operationDate);
+            const demand: Partial<Record<FlowerColorCode, number>> = alreadyActiveToday
+              ? { ...existing.demand_by_color_bunches }
+              : {};
             for (const [col, qty] of Object.entries(demandDelta) as [FlowerColorCode, number][]) {
               demand[col] = (demand[col] ?? 0) + qty;
             }
