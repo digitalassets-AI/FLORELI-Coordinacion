@@ -81,6 +81,8 @@ import { DocumentsA4Module, type CompanyConfig } from '../components/DocumentsA4
 import {
   saveOfflineWorkspaceState,
   loadOfflineWorkspaceState,
+  saveDailyReportOffline,
+  formatYearMonthLabel,
   getPendingUnsyncedReports,
   markDailyReportSynced,
 } from '../lib/offlineDb';
@@ -164,11 +166,14 @@ const normalizeWhatsappPhone = (raw?: string | null): string | null => {
 const buildWhatsappUrl = (phone: string, text: string) =>
   `https://wa.me/${phone}?text=${encodeURIComponent(text)}`;
 
+const getOperationalDateEcuador = () => {
+  // El día operativo en Floreli Coordinación inicia todos los días a las 05:00 AM hora Ecuador (10:00 UTC)
+  const opNow = new Date(Date.now() - 10 * 3600 * 1000);
+  return opNow.toISOString().slice(0, 10);
+};
+
 export default function FlorCoordDesktopApp() {
-  const todayIsoDate = useMemo(() => {
-    const ecNow = new Date(Date.now() - 5 * 3600 * 1000);
-    return ecNow.toISOString().slice(0, 10);
-  }, []);
+  const todayIsoDate = useMemo(() => getOperationalDateEcuador(), []);
 
   // Navegación principal y sub-vistas
   const [activeModule, setActiveModule] = useState<ActiveModuleId>('MOD_1_CLIENTES');
@@ -740,6 +745,154 @@ export default function FlorCoordDesktopApp() {
     }, 500);
     return () => clearTimeout(timer);
   }, [workspaceHydrated, engineResult, company.companyName, operationDate]);
+
+  // Cierre automático del día anterior y apertura de nueva coordinación a las 05:00 AM (Ecuador)
+  const dailyRolloverStateRef = React.useRef({
+    customers,
+    suppliers,
+    lots,
+    verifications,
+    specialPeriods,
+    boxPresets,
+    company,
+    activeSpecialPeriod,
+    authUserId,
+  });
+  dailyRolloverStateRef.current = {
+    customers,
+    suppliers,
+    lots,
+    verifications,
+    specialPeriods,
+    boxPresets,
+    company,
+    activeSpecialPeriod,
+    authUserId,
+  };
+
+  useEffect(() => {
+    if (!workspaceHydrated) return;
+    const key = `florcoord_last_op_date_${authUserId}`;
+
+    const checkAndRollover = async () => {
+      const currentOpDate = getOperationalDateEcuador();
+      const storedOpDate = localStorage.getItem(key);
+
+      if (!storedOpDate) {
+        localStorage.setItem(key, currentOpDate);
+        if (operationDate !== currentOpDate) setOperationDate(currentOpDate);
+        return;
+      }
+
+      if (storedOpDate >= currentOpDate) return;
+
+      // Marcamos primero para evitar doble ejecución
+      localStorage.setItem(key, currentOpDate);
+      const snap = dailyRolloverStateRef.current;
+
+      // 1. Calcular y guardar automáticamente el informe del día anterior en Histórico + Respaldo comprimido
+      const prevLots = snap.lots.filter((l) => l.operation_date === storedOpDate);
+      const prevVers = snap.verifications.filter((v) => v.operation_date === storedOpDate);
+      const prevCoord = runCoordinationEngine({
+        customers: snap.customers,
+        suppliers: snap.suppliers,
+        lots: snap.lots,
+        verifications: snap.verifications,
+        activeSpecialPeriod: snap.activeSpecialPeriod,
+        operationDate: storedOpDate,
+      });
+
+      const hadActivity =
+        prevLots.length > 0 ||
+        prevCoord.totalDemandBunches > 0 ||
+        prevCoord.totalSupplyBunches > 0;
+
+      if (hadActivity) {
+        const ym = storedOpDate.slice(0, 7);
+        const totalNetPayableUsd = Number(
+          prevCoord.supplierSettlements
+            .reduce((acc, s) => acc + s.netPayableUsd, 0)
+            .toFixed(2)
+        );
+        await saveDailyReportOffline({
+          reportKey: `${snap.authUserId}__${storedOpDate}`,
+          userId: snap.authUserId,
+          operationDate: storedOpDate,
+          yearMonth: ym,
+          monthLabel: formatYearMonthLabel(ym),
+          company: snap.company,
+          coordination: prevCoord,
+          customers: snap.customers,
+          verifications: prevVers,
+          lotsCount: prevLots.length,
+          totalSupplyBunches: prevCoord.totalSupplyBunches,
+          totalDemandBunches: prevCoord.totalDemandBunches,
+          totalAssignedBunches: prevCoord.totalAssignedBunches,
+          totalNetPayableUsd,
+          syncedToCloud: false,
+          savedAt: new Date().toISOString(),
+        });
+
+        // Subir respaldo comprimido (.json.gz) a Supabase (solo conserva los últimos 10 por empresa)
+        if (getStoredCode()) {
+          void uploadCompanyBackup(
+            {
+              archivedDate: storedOpDate,
+              company: snap.company,
+              customers: snap.customers,
+              suppliers: snap.suppliers,
+              lots: prevLots,
+              verifications: prevVers,
+              coordination: prevCoord,
+            },
+            `Cierre automático ${storedOpDate}`
+          ).catch(() => undefined);
+        }
+      }
+
+      // 2. Iniciar la nueva coordinación del día (05:00 AM):
+      //    - Clientes eventuales: se limpian pedidos del día anterior
+      //    - Clientes FIJOS: se conservan sus cantidades y días fijos (se activan solos si hoy es su día)
+      //    - Ofertas: se conservan únicamente las ofertas ya registradas para hoy o días futuros
+      setOperationDate(currentOpDate);
+      setCustomers((prev) =>
+        prev.map((c) => {
+          const cleanNotes = (c.packing_notes || '')
+            .replace(/\[NO_HOY:\d{4}-\d{2}-\d{2}\]/g, '')
+            .replace(/\s*\|\s*$/, '')
+            .trim();
+          if (c.is_fixed_order) {
+            return {
+              ...c,
+              is_today_order: false,
+              order_status: 'PROGRAMADO',
+              packing_notes: cleanNotes,
+              updated_at: new Date().toISOString(),
+            };
+          }
+          return {
+            ...c,
+            is_today_order: false,
+            order_status: 'PROGRAMADO',
+            demand_by_color_bunches: {},
+            packing_notes: cleanNotes,
+            updated_at: new Date().toISOString(),
+          };
+        })
+      );
+      setLots((prev) => prev.filter((l) => l.operation_date >= currentOpDate));
+      setVerifications((prev) => prev.filter((v) => v.operation_date >= currentOpDate));
+
+      notify(
+        `🌅 Nueva coordinación iniciada (${currentOpDate} · 05:00 AM). El día anterior (${storedOpDate}) quedó guardado automáticamente en Histórico y Respaldos.`,
+        'success'
+      );
+    };
+
+    void checkAndRollover();
+    const id = setInterval(() => void checkAndRollover(), 60000);
+    return () => clearInterval(id);
+  }, [workspaceHydrated, authUserId, operationDate, notify]);
 
   // Guardado automático en BD Sin Internet (IndexedDB + localStorage) aislado por Finca (user_id)
   // IMPORTANTE: solo guarda DESPUÉS de hidratar para nunca sobrescribir los datos guardados con [].

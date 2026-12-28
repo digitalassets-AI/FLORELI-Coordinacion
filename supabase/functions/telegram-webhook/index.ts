@@ -69,9 +69,10 @@ async function downloadTelegramFileBase64(
 }
 
 function getEcuadorDates(): { today: string; tomorrow: string } {
-  const nowEc = new Date(Date.now() - 5 * 3600 * 1000);
-  const today = nowEc.toISOString().slice(0, 10);
-  const tom = new Date(nowEc.getTime() + 24 * 3600 * 1000).toISOString().slice(0, 10);
+  // Día operativo inicia todos los días a las 05:00 AM hora Ecuador (10:00 UTC)
+  const nowOp = new Date(Date.now() - 10 * 3600 * 1000);
+  const today = nowOp.toISOString().slice(0, 10);
+  const tom = new Date(nowOp.getTime() + 24 * 3600 * 1000).toISOString().slice(0, 10);
   return { today, tomorrow: tom };
 }
 
