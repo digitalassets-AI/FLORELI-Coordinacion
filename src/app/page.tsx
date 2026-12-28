@@ -777,29 +777,43 @@ export default function FlorCoordDesktopApp() {
     const checkAndRollover = async () => {
       const currentOpDate = getOperationalDateEcuador();
       const storedOpDate = localStorage.getItem(key);
+      const snap = dailyRolloverStateRef.current;
 
-      if (!storedOpDate) {
-        localStorage.setItem(key, currentOpDate);
+      // Detectar también pedidos eventuales arrastrados de días anteriores aunque sea el primer arranque del día
+      const stalePrevDates = snap.customers
+        .filter((c) => !c.is_fixed_order && c.is_today_order && c.updated_at)
+        .map((c) => new Date(Date.parse(c.updated_at) - 10 * 3600 * 1000).toISOString().slice(0, 10))
+        .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && d < currentOpDate);
+
+      const staleLotDates = snap.lots
+        .map((l) => l.operation_date)
+        .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && d < currentOpDate);
+
+      const effectivePrevDate =
+        storedOpDate && storedOpDate < currentOpDate
+          ? storedOpDate
+          : stalePrevDates[0] || staleLotDates[0] || null;
+
+      if (!effectivePrevDate) {
+        if (storedOpDate !== currentOpDate) localStorage.setItem(key, currentOpDate);
         if (operationDate !== currentOpDate) setOperationDate(currentOpDate);
         return;
       }
 
-      if (storedOpDate >= currentOpDate) return;
-
       // Marcamos primero para evitar doble ejecución
       localStorage.setItem(key, currentOpDate);
-      const snap = dailyRolloverStateRef.current;
+      const prevDateToArchive = effectivePrevDate;
 
       // 1. Calcular y guardar automáticamente el informe del día anterior en Histórico + Respaldo comprimido
-      const prevLots = snap.lots.filter((l) => l.operation_date === storedOpDate);
-      const prevVers = snap.verifications.filter((v) => v.operation_date === storedOpDate);
+      const prevLots = snap.lots.filter((l) => l.operation_date === prevDateToArchive);
+      const prevVers = snap.verifications.filter((v) => v.operation_date === prevDateToArchive);
       const prevCoord = runCoordinationEngine({
         customers: snap.customers,
         suppliers: snap.suppliers,
         lots: snap.lots,
         verifications: snap.verifications,
         activeSpecialPeriod: snap.activeSpecialPeriod,
-        operationDate: storedOpDate,
+        operationDate: prevDateToArchive,
       });
 
       const hadActivity =
@@ -808,16 +822,16 @@ export default function FlorCoordDesktopApp() {
         prevCoord.totalSupplyBunches > 0;
 
       if (hadActivity) {
-        const ym = storedOpDate.slice(0, 7);
+        const ym = prevDateToArchive.slice(0, 7);
         const totalNetPayableUsd = Number(
           prevCoord.supplierSettlements
             .reduce((acc, s) => acc + s.netPayableUsd, 0)
             .toFixed(2)
         );
         await saveDailyReportOffline({
-          reportKey: `${snap.authUserId}__${storedOpDate}`,
+          reportKey: `${snap.authUserId}__${prevDateToArchive}`,
           userId: snap.authUserId,
-          operationDate: storedOpDate,
+          operationDate: prevDateToArchive,
           yearMonth: ym,
           monthLabel: formatYearMonthLabel(ym),
           company: snap.company,
@@ -837,7 +851,7 @@ export default function FlorCoordDesktopApp() {
         if (getStoredCode()) {
           void uploadCompanyBackup(
             {
-              archivedDate: storedOpDate,
+              archivedDate: prevDateToArchive,
               company: snap.company,
               customers: snap.customers,
               suppliers: snap.suppliers,
@@ -845,13 +859,13 @@ export default function FlorCoordDesktopApp() {
               verifications: prevVers,
               coordination: prevCoord,
             },
-            `Cierre automático ${storedOpDate}`
+            `Cierre automático ${prevDateToArchive}`
           ).catch(() => undefined);
         }
       }
 
       // 2. Iniciar la nueva coordinación del día (05:00 AM):
-      //    - Clientes eventuales: se limpian pedidos del día anterior
+      //    - Clientes eventuales de días anteriores: se limpian (se conservan solo los pedidos nuevos de HOY)
       //    - Clientes FIJOS: se conservan sus cantidades y días fijos (se activan solos si hoy es su día)
       //    - Ofertas: se conservan únicamente las ofertas ya registradas para hoy o días futuros
       setOperationDate(currentOpDate);
@@ -870,6 +884,13 @@ export default function FlorCoordDesktopApp() {
               updated_at: new Date().toISOString(),
             };
           }
+          const updatedOpDate = c.updated_at
+            ? new Date(Date.parse(c.updated_at) - 10 * 3600 * 1000).toISOString().slice(0, 10)
+            : '';
+          if (updatedOpDate >= currentOpDate) {
+            // Pedido nuevo ya registrado HOY (ej. enviado hoy por Telegram) — conservarlo intacto
+            return c;
+          }
           return {
             ...c,
             is_today_order: false,
@@ -884,7 +905,7 @@ export default function FlorCoordDesktopApp() {
       setVerifications((prev) => prev.filter((v) => v.operation_date >= currentOpDate));
 
       notify(
-        `🌅 Nueva coordinación iniciada (${currentOpDate} · 05:00 AM). El día anterior (${storedOpDate}) quedó guardado automáticamente en Histórico y Respaldos.`,
+        `🌅 Nueva coordinación iniciada (${currentOpDate} · 05:00 AM). El día anterior (${prevDateToArchive}) quedó guardado automáticamente en Histórico y Respaldos.`,
         'success'
       );
     };

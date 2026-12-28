@@ -140,24 +140,39 @@ export function getNextDayWeekdayName(dateStr?: string): string {
   return WEEKDAY_NAMES[next.getUTCDay()];
 }
 
+/** Devuelve la fecha operativa YYYY-MM-DD (corte diario a las 05:00 AM hora Ecuador / 10:00 UTC) */
+export function getOperationalDateEcuadorFromMs(ms: number): string {
+  return new Date(ms - 10 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
 /**
  * Criterio único para saber si un pedido de cliente sale HOY:
- * - Marcado manualmente como HOY (is_today_order === true), O
  * - Es un cliente con PEDIDO FIJO (is_fixed_order === true) para el día de hoy (ej. todos los LUNES),
- *   siempre que no haya sido pospuesto explícitamente para hoy ([NO_HOY:YYYY-MM-DD]).
+ *   siempre que no haya sido pospuesto explícitamente para hoy ([NO_HOY:YYYY-MM-DD]), O
+ * - Marcado como HOY (is_today_order === true) en la jornada operativa ACTUAL (no arrastrado de ayer).
  */
 export const isCustomerShippingToday = (
   c: CustomerRecord,
   operationDate?: string
 ): boolean => {
   if (c.order_status === 'DESPACHADO') return false;
-  if (c.is_today_order === true) return true;
   if (c.is_fixed_order === true && Array.isArray(c.fixed_days) && c.fixed_days.length > 0) {
     if (operationDate && c.packing_notes?.includes(`[NO_HOY:${operationDate}]`)) {
       return false;
     }
     const todayDay = getWeekdayNameForDate(operationDate);
-    return c.fixed_days.includes(todayDay);
+    if (c.fixed_days.includes(todayDay)) return true;
+  }
+  if (c.is_today_order === true) {
+    // Nunca coordinar un pedido eventual marcado "HOY" de un día anterior
+    if (operationDate && c.updated_at) {
+      const updatedMs = Date.parse(c.updated_at);
+      if (!Number.isNaN(updatedMs)) {
+        const updatedOpDate = getOperationalDateEcuadorFromMs(updatedMs);
+        if (updatedOpDate < operationDate) return false;
+      }
+    }
+    return true;
   }
   return false;
 };
