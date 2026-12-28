@@ -243,10 +243,11 @@ export default function FlorCoordDesktopApp() {
     type: 'success' | 'warning' | 'info';
   } | null>(null);
 
-  // Avisos e instrucciones del Chat Principal (OWNER) de Telegram
+  // Avisos e instrucciones del Chat Principal (OWNER) + confirmaciones de proveedores (RESPUESTA_SI / RESPUESTA_NO)
   const [bossMessages, setBossMessages] = useState<TelegramMessageRow[]>([]);
+  const [supplierReplies, setSupplierReplies] = useState<TelegramMessageRow[]>([]);
   const [bossModalOpen, setBossModalOpen] = useState<boolean>(false);
-  const [bossModalTab, setBossModalTab] = useState<'AVISOS' | 'TODOS'>('AVISOS');
+  const [bossModalTab, setBossModalTab] = useState<'AVISOS' | 'CONFIRMACIONES' | 'TODOS'>('AVISOS');
   const [seenBossMsgIds, setSeenBossMsgIds] = useState<string[]>([]);
   const [loadingBossMsgs, setLoadingBossMsgs] = useState<boolean>(false);
 
@@ -283,8 +284,11 @@ export default function FlorCoordDesktopApp() {
   );
 
   const unreadBossNoticesCount = useMemo(
-    () => bossNotices.filter((m) => !seenBossMsgIds.includes(m.id)).length,
-    [bossNotices, seenBossMsgIds]
+    () =>
+      bossNotices.filter((m) => !seenBossMsgIds.includes(m.id)).length +
+      supplierReplies.filter((m) => m.kind === 'RESPUESTA_SI' && !seenBossMsgIds.includes(m.id))
+        .length,
+    [bossNotices, supplierReplies, seenBossMsgIds]
   );
 
   const notify = useCallback(
@@ -1007,7 +1011,16 @@ export default function FlorCoordDesktopApp() {
           );
         }
 
-        if (items.length === 0) return msg.kind === 'AGREGAR_PROVEEDOR';
+        if (items.length === 0) {
+          if (msg.kind === 'RESPUESTA_SI') {
+            notify(
+              `✅ ${existingSup?.name || partyRaw} contestó que SÍ nos ayuda con la flor: "${msg.raw_text.slice(0, 70)}"`,
+              'success'
+            );
+            return true;
+          }
+          return msg.kind === 'AGREGAR_PROVEEDOR';
+        }
 
         const qMap: Partial<Record<FlowerColorCode, Partial<Record<StemMeasure, number>>>> = {};
         let totalBch = 0;
@@ -1038,6 +1051,12 @@ export default function FlorCoordDesktopApp() {
           updated_at: new Date().toISOString(),
         };
         setLots((prev) => [...prev, newLot]);
+        if (msg.kind === 'RESPUESTA_SI') {
+          notify(
+            `✅ ${existingSup?.name || partyRaw} confirmó que SÍ ayuda (+${totalBch} bch adicionales).`,
+            'success'
+          );
+        }
         return true;
       }
       return false;
@@ -1061,18 +1080,25 @@ export default function FlorCoordDesktopApp() {
     );
   }, []);
 
+  const extractSupplierReplies = useCallback((rows: TelegramMessageRow[]) => {
+    return rows.filter(
+      (m) => m.direction === 'in' && (m.kind === 'RESPUESTA_SI' || m.kind === 'RESPUESTA_NO')
+    );
+  }, []);
+
   const refreshBossMessages = useCallback(async () => {
     if (!getStoredCode()) return;
     setLoadingBossMsgs(true);
     try {
       const latest = await fetchTelegramInbox(100);
       setBossMessages(extractBossMessages(latest));
+      setSupplierReplies(extractSupplierReplies(latest));
     } catch {
       // silencioso
     } finally {
       setLoadingBossMsgs(false);
     }
-  }, [extractBossMessages]);
+  }, [extractBossMessages, extractSupplierReplies]);
 
   // Sincronización automática de mensajes de Telegram en segundo plano (funciona en cualquier módulo 1..9)
   useEffect(() => {
@@ -1084,6 +1110,7 @@ export default function FlorCoordDesktopApp() {
         const latest = await fetchTelegramInbox(100);
         if (!active) return;
         setBossMessages(extractBossMessages(latest));
+        setSupplierReplies(extractSupplierReplies(latest));
         const pending = latest.filter(
           (m) =>
             m.direction === 'in' &&
@@ -1091,9 +1118,9 @@ export default function FlorCoordDesktopApp() {
             (m.kind === 'AGREGAR_CLIENTE' ||
               m.kind === 'AGREGAR_PROVEEDOR' ||
               m.kind === 'INSTRUCCION_JEFE' ||
+              m.kind === 'RESPUESTA_SI' ||
               ((m.kind === 'PEDIDO_CLIENTE' ||
                 m.kind === 'OFERTA_PROVEEDOR' ||
-                m.kind === 'RESPUESTA_SI' ||
                 m.kind === 'AGREGAR_EXTRA_PROVEEDOR') &&
                 (m.parsed_json?.items?.length ?? 0) > 0))
         );
@@ -1111,7 +1138,7 @@ export default function FlorCoordDesktopApp() {
       active = false;
       clearInterval(id);
     };
-  }, [workspaceHydrated, extractBossMessages]);
+  }, [workspaceHydrated, extractBossMessages, extractSupplierReplies]);
 
   // Función para sincronizar cambios guardados sin internet e informes mensuales pendientes hacia Supabase Cloud
   const syncOfflineDataWhenOnline = useCallback(async () => {
@@ -2701,7 +2728,18 @@ export default function FlorCoordDesktopApp() {
                       : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
                   }`}
                 >
-                  Avisos e Instrucciones ({bossNotices.length})
+                  Avisos Jefe ({bossNotices.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBossModalTab('CONFIRMACIONES')}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold cursor-pointer ${
+                    bossModalTab === 'CONFIRMACIONES'
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  Sí / No Proveedores ({supplierReplies.length})
                 </button>
                 <button
                   type="button"
@@ -2712,13 +2750,18 @@ export default function FlorCoordDesktopApp() {
                       : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
                   }`}
                 >
-                  Todos los SMS del Chat Principal ({bossMessages.length})
+                  Todos Chat Principal ({bossMessages.length})
                 </button>
               </div>
               {unreadBossNoticesCount > 0 && (
                 <button
                   type="button"
-                  onClick={() => markBossMessagesSeen(bossNotices.map((m) => m.id))}
+                  onClick={() =>
+                    markBossMessagesSeen([
+                      ...bossNotices.map((m) => m.id),
+                      ...supplierReplies.map((m) => m.id),
+                    ])
+                  }
                   className="text-xs font-bold text-emerald-700 hover:text-emerald-900 cursor-pointer"
                 >
                   ✓ Marcar todos como leídos
@@ -2727,18 +2770,37 @@ export default function FlorCoordDesktopApp() {
             </div>
 
             <div className="p-4 overflow-y-auto space-y-2.5 flex-1 bg-slate-50/50">
-              {(bossModalTab === 'AVISOS' ? bossNotices : bossMessages).length === 0 ? (
+              {(bossModalTab === 'AVISOS'
+                ? bossNotices
+                : bossModalTab === 'CONFIRMACIONES'
+                ? supplierReplies
+                : bossMessages
+              ).length === 0 ? (
                 <div className="text-center py-10 text-sm text-slate-500">
                   {bossModalTab === 'AVISOS'
                     ? 'No hay avisos ni instrucciones especiales del Chat Principal todavía.'
+                    : bossModalTab === 'CONFIRMACIONES'
+                    ? 'Aún no hay respuestas de confirmación (Sí / No) de proveedores.'
                     : 'Aún no han llegado mensajes del Chat Principal.'}
                 </div>
               ) : (
-                (bossModalTab === 'AVISOS' ? bossNotices : bossMessages).map((m) => {
+                (bossModalTab === 'AVISOS'
+                  ? bossNotices
+                  : bossModalTab === 'CONFIRMACIONES'
+                  ? supplierReplies
+                  : bossMessages
+                ).map((m) => {
                   const isUnread = !seenBossMsgIds.includes(m.id);
-                  const isNotice = m.kind === 'INSTRUCCION_JEFE' || m.kind === 'OTRO';
+                  const isNotice =
+                    m.kind === 'INSTRUCCION_JEFE' ||
+                    m.kind === 'OTRO' ||
+                    m.kind === 'RESPUESTA_SI';
                   const actionBadge =
-                    m.parsed_json?.bossAction === 'MOVER_MANANA'
+                    m.kind === 'RESPUESTA_SI'
+                      ? '✅ SÍ NOS AYUDA'
+                      : m.kind === 'RESPUESTA_NO'
+                      ? 'NO PUEDE / NO TIENE'
+                      : m.parsed_json?.bossAction === 'MOVER_MANANA'
                       ? 'PASA PARA MAÑANA'
                       : m.parsed_json?.bossAction === 'NO_COORDINAR'
                       ? 'NO COORDINAR HOY'

@@ -78,9 +78,9 @@ export default function TelegramBotModule({
             (m.kind === 'AGREGAR_CLIENTE' ||
               m.kind === 'AGREGAR_PROVEEDOR' ||
               m.kind === 'INSTRUCCION_JEFE' ||
+              m.kind === 'RESPUESTA_SI' ||
               ((m.kind === 'PEDIDO_CLIENTE' ||
                 m.kind === 'OFERTA_PROVEEDOR' ||
-                m.kind === 'RESPUESTA_SI' ||
                 m.kind === 'AGREGAR_EXTRA_PROVEEDOR') &&
                 (m.parsed_json?.items?.length ?? 0) > 0))
         );
@@ -217,6 +217,19 @@ export default function TelegramBotModule({
           >
             {bot.connected ? `Conectado: @${bot.botUsername}` : 'Sin bot conectado'}
           </span>
+          {bot.connected && bot.botUsername && (
+            <button
+              type="button"
+              onClick={() => {
+                const url = `https://t.me/${bot.botUsername}`;
+                void navigator.clipboard.writeText(url);
+                flash(`Enlace para proveedores copiado: ${url}`);
+              }}
+              className="px-3 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold cursor-pointer"
+            >
+              Copiar link para Proveedores
+            </button>
+          )}
           <button
             type="button"
             disabled={sendingReport || !bot.connected}
