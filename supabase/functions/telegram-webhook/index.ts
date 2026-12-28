@@ -390,15 +390,23 @@ Solo devuelve el JSON, sin texto extra.${rawText ? `\nMensaje de texto:\n"""${ra
     parts.push({ inlineData: { mimeType: audio.mimeType, data: audio.b64 } });
   }
 
+  // Para AUDIO priorizar modelos Flash completos (mejor transcripción en español);
+  // para TEXTO priorizar gemini-3.5-flash-lite (más rápido y disponible).
   const modelsToTry = Array.from(
-    new Set(['gemini-2.5-flash-lite', 'gemini-2.5-flash', GEMINI_MODEL, 'gemini-3.5-flash-lite'].filter(Boolean))
+    new Set(
+      (audio
+        ? ['gemini-2.5-flash', GEMINI_MODEL, 'gemini-3.5-flash-lite', 'gemini-2.5-flash-lite']
+        : ['gemini-3.5-flash-lite', 'gemini-2.5-flash-lite', GEMINI_MODEL, 'gemini-2.5-flash']
+      ).filter(Boolean)
+    )
   );
+  const timeoutMs = audio ? 14000 : 8000;
 
   let data: Record<string, unknown> | null = null;
   let usedModel = GEMINI_MODEL;
   let lastError = '';
 
-  // Hasta 2 rondas rápidas con timeout de 8s por intento
+  // Hasta 2 rondas rápidas
   for (let round = 0; round < 2 && !data; round++) {
     if (round > 0) {
       await new Promise((r) => setTimeout(r, 800));
@@ -416,7 +424,7 @@ Solo devuelve el JSON, sin texto extra.${rawText ? `\nMensaje de texto:\n"""${ra
         const res = await fetch(url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          signal: AbortSignal.timeout(8000),
+          signal: AbortSignal.timeout(timeoutMs),
           body: JSON.stringify({
             contents: [{ parts }],
             generationConfig: genConfig,
@@ -792,6 +800,40 @@ Deno.serve(async (req) => {
         status = 'error';
         errorText = err instanceof Error ? err.message : String(err);
       }
+    }
+
+    // Blindaje: nunca crear ni cargar un pedido de cliente usando el propio nombre del dueño (ej. "Elian")
+    const ownerNorm = contactName.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+    const partyNormCheck = parsed.partyName.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+    const isKnownCustomerOwner = knownCustomers.some(
+      (c) => c.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim() === ownerNorm
+    );
+    if (
+      isOwner &&
+      (parsed.kind === 'PEDIDO_CLIENTE' || parsed.kind === 'AGREGAR_CLIENTE') &&
+      (!partyNormCheck || (partyNormCheck === ownerNorm && !isKnownCustomerOwner))
+    ) {
+      status = 'ignored';
+      await supabase.from('telegram_messages').insert({
+        license_id: licenseId,
+        chat_id: chatId,
+        direction: 'in',
+        sender_name: contactName,
+        raw_text: parsed.transcript || rawText || '[Nota de voz]',
+        kind: parsed.kind,
+        target_date: parsed.targetDate,
+        parsed_json: parsed,
+        status: 'ignored',
+        error_text: 'Faltó identificar el nombre del cliente',
+      });
+      await sendTelegram(
+        botToken,
+        chatId,
+        `${audio ? '🎙️ ' : ''}⚠️ No logré identificar el nombre del cliente en el mensaje${
+          parsed.transcript ? ` (escuché: "${parsed.transcript.slice(0, 120)}")` : ''
+        }. Por favor repíteme indicando el nombre del cliente.`
+      );
+      return new Response('OK', { status: 200 });
     }
 
     const storedText = parsed.transcript || rawText || '[Nota de voz]';
