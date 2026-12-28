@@ -252,6 +252,7 @@ export default function FlorCoordDesktopApp() {
   const [seenBossMsgIds, setSeenBossMsgIds] = useState<string[]>([]);
   const [loadingBossMsgs, setLoadingBossMsgs] = useState<boolean>(false);
   const [sendingFollowupTg, setSendingFollowupTg] = useState<boolean>(false);
+  const [lastAutoCoordAt, setLastAutoCoordAt] = useState<string>('');
 
   const seenBossStorageKey = `florcoord_seen_boss_tg_${authUserId}`;
 
@@ -683,8 +684,16 @@ export default function FlorCoordDesktopApp() {
     [customers, suppliers, lots, verifications, activeSpecialPeriod, operationDate]
   );
 
-  // Sincronización automática del estado de coordinación para el bot de Telegram (informes al Jefe)
+  // Auto-coordinación y sincronización instantánea cada vez que entra un pedido u oferta
   useEffect(() => {
+    if (!workspaceHydrated) return;
+    setLastAutoCoordAt(
+      new Date().toLocaleTimeString('es-EC', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      })
+    );
     const timer = setTimeout(() => {
       const missingItems = engineResult.colorBalances.filter((c) => c.balanceBunches < 0);
       const missingByColor: Record<string, number> = {};
@@ -728,9 +737,9 @@ export default function FlorCoordDesktopApp() {
         totalAssigned: engineResult.totalAssignedBunches,
         totalMissing,
       }).catch(() => undefined);
-    }, 2000);
+    }, 500);
     return () => clearTimeout(timer);
-  }, [engineResult, company.companyName, operationDate]);
+  }, [workspaceHydrated, engineResult, company.companyName, operationDate]);
 
   // Guardado automático en BD Sin Internet (IndexedDB + localStorage) aislado por Finca (user_id)
   // IMPORTANTE: solo guarda DESPUÉS de hidratar para nunca sobrescribir los datos guardados con [].
@@ -970,6 +979,9 @@ export default function FlorCoordDesktopApp() {
           };
           return [...prev, newCust];
         });
+        if (items.length > 0) {
+          notify(`🔄 Pedido de ${partyRaw} cargado y coordinado automáticamente.`, 'success');
+        }
         return true;
       }
 
@@ -1055,7 +1067,12 @@ export default function FlorCoordDesktopApp() {
         setLots((prev) => [...prev, newLot]);
         if (msg.kind === 'RESPUESTA_SI') {
           notify(
-            `✅ ${existingSup?.name || partyRaw} confirmó que SÍ ayuda (+${totalBch} bch adicionales).`,
+            `✅ ${existingSup?.name || partyRaw} confirmó que SÍ ayuda (+${totalBch} bch adicionales coordinados).`,
+            'success'
+          );
+        } else {
+          notify(
+            `🔄 Oferta de ${existingSup?.name || partyRaw} (+${totalBch} bch) cargada y coordinada automáticamente.`,
             'success'
           );
         }
@@ -1135,7 +1152,7 @@ export default function FlorCoordDesktopApp() {
       }
     };
     void poll();
-    const id = setInterval(() => void poll(), 15000);
+    const id = setInterval(() => void poll(), 5000);
     return () => {
       active = false;
       clearInterval(id);
@@ -3614,6 +3631,9 @@ export default function FlorCoordDesktopApp() {
                 <h2 className="text-base font-extrabold text-[#1E293B]">
                   3. Coordinación Floral y WhatsApp ({coordinationWhatsAppData.greetingByHour})
                 </h2>
+                <span className="text-[11px] font-bold bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-300 text-emerald-800">
+                  ⚡ Auto-coordinación activa{lastAutoCoordAt ? ` · ${lastAutoCoordAt}` : ''}
+                </span>
                 <span className="text-xs font-bold bg-white px-2.5 py-1 rounded-lg border border-[#CBD5E1] text-[#1E293B]">
                   Pedidos: <strong>{engineResult.totalDemandBunches.toFixed(1)} bch</strong>
                 </span>
