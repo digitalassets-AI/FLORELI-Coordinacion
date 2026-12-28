@@ -84,24 +84,83 @@ export interface SupplierMeasureSettlement {
   netPayableUsd: number;
 }
 
+export interface TomorrowFixedReserveItem {
+  color: FlowerColorCode;
+  label: string;
+  softBg: string;
+  textColor: string;
+  borderColor: string;
+  surplusTodayBunches: number;
+  tomorrowDemandBunches: number;
+  reserveBunches: number;
+  tomorrowDayName: string;
+  tomorrowCustomers: string[];
+}
+
 export interface CoordinationEngineResult {
   colorBalances: ColorBalanceItem[];
   allocations: AllocationTraceItem[];
   customerSummaries: CustomerCoordinationSummary[];
   supplierSettlements: SupplierMeasureSettlement[];
+  tomorrowFixedReserves: TomorrowFixedReserveItem[];
+  todayDayName: string;
+  tomorrowDayName: string;
   totalSupplyBunches: number;
   totalDemandBunches: number;
   totalAssignedBunches: number;
   netBalanceBunches: number;
 }
 
+const WEEKDAY_NAMES = [
+  'DOMINGO',
+  'LUNES',
+  'MARTES',
+  'MIERCOLES',
+  'JUEVES',
+  'VIERNES',
+  'SABADO',
+] as const;
+
+/** Devuelve el día de la semana en español sin tildes ('LUNES'..'DOMINGO') para YYYY-MM-DD */
+export function getWeekdayNameForDate(dateStr?: string): string {
+  const base =
+    dateStr && /^\d{4}-\d{2}-\d{2}$/.test(dateStr)
+      ? new Date(`${dateStr}T12:00:00Z`)
+      : new Date(Date.now() - 5 * 3600 * 1000);
+  return WEEKDAY_NAMES[base.getUTCDay()];
+}
+
+/** Devuelve el día de la semana de MAÑANA para YYYY-MM-DD */
+export function getNextDayWeekdayName(dateStr?: string): string {
+  const base =
+    dateStr && /^\d{4}-\d{2}-\d{2}$/.test(dateStr)
+      ? new Date(`${dateStr}T12:00:00Z`)
+      : new Date(Date.now() - 5 * 3600 * 1000);
+  const next = new Date(base.getTime() + 24 * 3600 * 1000);
+  return WEEKDAY_NAMES[next.getUTCDay()];
+}
+
 /**
- * Criterio único para saber si un pedido de cliente sale HOY.
- * Usa la misma bandera que el botón HOY / PROG. de la tabla de clientes,
- * para que solo se coordine lo que el usuario marcó explícitamente.
+ * Criterio único para saber si un pedido de cliente sale HOY:
+ * - Marcado manualmente como HOY (is_today_order === true), O
+ * - Es un cliente con PEDIDO FIJO (is_fixed_order === true) para el día de hoy (ej. todos los LUNES),
+ *   siempre que no haya sido pospuesto explícitamente para hoy ([NO_HOY:YYYY-MM-DD]).
  */
-export const isCustomerShippingToday = (c: CustomerRecord): boolean =>
-  c.is_today_order === true && c.order_status !== 'DESPACHADO';
+export const isCustomerShippingToday = (
+  c: CustomerRecord,
+  operationDate?: string
+): boolean => {
+  if (c.order_status === 'DESPACHADO') return false;
+  if (c.is_today_order === true) return true;
+  if (c.is_fixed_order === true && Array.isArray(c.fixed_days) && c.fixed_days.length > 0) {
+    if (operationDate && c.packing_notes?.includes(`[NO_HOY:${operationDate}]`)) {
+      return false;
+    }
+    const todayDay = getWeekdayNameForDate(operationDate);
+    return c.fixed_days.includes(todayDay);
+  }
+  return false;
+};
 
 /**
  * Motor Algorítmico de Coordinación Floral Inteligente (100% EN BONCHES):
@@ -132,13 +191,25 @@ export function runCoordinationEngine(params: {
     ? params.verifications.filter((v) => v.operation_date === operationDate)
     : params.verifications;
 
-  // Incluir ÚNICAMENTE los clientes marcados explícitamente como "sale HOY"
+  const todayDayName = getWeekdayNameForDate(operationDate);
+  const tomorrowDayName = getNextDayWeekdayName(operationDate);
+
+  // Incluir clientes marcados HOY y clientes con PEDIDO FIJO que toca hoy (ej. todos los LUNES)
   const todayCustomers = customers
-    .filter(isCustomerShippingToday)
+    .filter((c) => isCustomerShippingToday(c, operationDate))
     .sort((a, b) => {
       if (a.priority_level !== b.priority_level) return a.priority_level - b.priority_level;
       return (b.is_fixed_order ? 1 : 0) - (a.is_fixed_order ? 1 : 0);
     });
+
+  // Clientes con PEDIDO FIJO para MAÑANA (para reservar excedentes de hoy)
+  const tomorrowFixedCustomers = customers.filter(
+    (c) =>
+      c.order_status !== 'DESPACHADO' &&
+      c.is_fixed_order === true &&
+      Array.isArray(c.fixed_days) &&
+      c.fixed_days.includes(tomorrowDayName)
+  );
 
   const supplierMap = new Map<string, SupplierRecord>(suppliers.map((s) => [s.id, s]));
   const supplierByCode = new Map<string, SupplierRecord>(
@@ -607,11 +678,45 @@ export function runCoordinationEngine(params: {
     });
   }
 
+  // Calcular sobrantes de HOY que deben GUARDARSE para pedidos FIJOS de MAÑANA
+  const tomorrowFixedReserves: TomorrowFixedReserveItem[] = [];
+  for (const cb of colorBalances) {
+    if (cb.balanceBunches <= 0) continue;
+    let tomorrowDemandBunches = 0;
+    const tomorrowCustomers: string[] = [];
+    for (const tc of tomorrowFixedCustomers) {
+      const qty = Number(tc.demand_by_color_bunches?.[cb.color] ?? 0);
+      if (qty > 0) {
+        tomorrowDemandBunches += qty;
+        tomorrowCustomers.push(`${tc.name} (${qty} bch)`);
+      }
+    }
+    if (tomorrowDemandBunches > 0) {
+      const surplusToday = Number(cb.balanceBunches.toFixed(1));
+      const tomDemand = Number(tomorrowDemandBunches.toFixed(1));
+      tomorrowFixedReserves.push({
+        color: cb.color,
+        label: cb.label,
+        softBg: cb.softBg,
+        textColor: cb.textColor,
+        borderColor: cb.borderColor,
+        surplusTodayBunches: surplusToday,
+        tomorrowDemandBunches: tomDemand,
+        reserveBunches: Number(Math.min(surplusToday, tomDemand).toFixed(1)),
+        tomorrowDayName,
+        tomorrowCustomers,
+      });
+    }
+  }
+
   return {
     colorBalances,
     allocations,
     customerSummaries,
     supplierSettlements,
+    tomorrowFixedReserves,
+    todayDayName,
+    tomorrowDayName,
     totalSupplyBunches,
     totalDemandBunches,
     totalAssignedBunches,

@@ -34,6 +34,8 @@ import {
   parseSmartFlowerText,
   parseCustomerOrderSmartText,
   getIsoWeekInfo,
+  getWeekdayNameForDate,
+  isCustomerShippingToday,
 } from '../lib/coordinationEngine';
 import {
   isSupabaseConfigured,
@@ -700,6 +702,17 @@ export default function FlorCoordDesktopApp() {
       } else if (engineResult.totalDemandBunches > 0) {
         lines.push('', '✅ Todos los colores del pedido están cubiertos.');
       }
+      if (engineResult.tomorrowFixedReserves.length > 0) {
+        lines.push(
+          '',
+          `📦 Sobrante de HOY para GUARDAR para mañana (${engineResult.tomorrowDayName} - pedidos fijos):`
+        );
+        for (const r of engineResult.tomorrowFixedReserves) {
+          lines.push(
+            `• ${r.label}: guardar ${r.reserveBunches} bch (sobran ${r.surplusTodayBunches} bch hoy · mañana piden ${r.tomorrowDemandBunches} bch)`
+          );
+        }
+      }
       void syncCoordinationSnapshot({
         operationDate,
         summaryText: lines.join('\n'),
@@ -880,7 +893,9 @@ export default function FlorCoordDesktopApp() {
             movedName = existing.name;
             existing.is_today_order = false;
             existing.order_status = 'PROGRAMADO';
-            existing.packing_notes = `${existing.packing_notes ? `${existing.packing_notes} | ` : ''}Pasa para mañana (${targetDate}) por aviso del Chat Principal`;
+            const pauseTag = `[NO_HOY:${operationDate}]`;
+            const baseNotes = existing.packing_notes || '';
+            existing.packing_notes = `${baseNotes ? `${baseNotes} | ` : ''}${pauseTag} Pasa para mañana (${targetDate}) por aviso del Chat Principal`;
             existing.updated_at = new Date().toISOString();
             next[idx] = existing;
             return next;
@@ -1950,6 +1965,34 @@ export default function FlorCoordDesktopApp() {
 
       let smsForSupplier = `${greetingByHour}, ${fincaSaludo} les saluda, para el día de hoy nos ayuda con:\n${linesToBring.join('\n')}`;
 
+      // Si a este proveedor le sobran bonches de algún color que un cliente FIJO necesita mañana, pedirle que los guarde
+      const reserveLinesForSupplier: string[] = [];
+      if (engineResult.tomorrowFixedReserves.length > 0) {
+        for (const offered of offeredByColor) {
+          const coordMatch = coordinatedItems.find((ci) => ci.color === offered.color);
+          const coordBch = coordMatch?.coordinatedBunches ?? 0;
+          const supLeftover = Number(Math.max(0, offered.offeredBunches - coordBch).toFixed(1));
+          if (supLeftover <= 0) continue;
+          const reserveNeed = engineResult.tomorrowFixedReserves.find(
+            (r) => r.color === offered.color
+          );
+          if (reserveNeed && reserveNeed.reserveBunches > 0) {
+            const qtyToSave = Number(
+              Math.min(supLeftover, reserveNeed.reserveBunches).toFixed(1)
+            );
+            if (qtyToSave > 0) {
+              reserveLinesForSupplier.push(
+                `- ${offered.colorLabel}: guardar ${qtyToSave} bonches para mañana (${engineResult.tomorrowDayName})`
+              );
+            }
+          }
+        }
+      }
+
+      if (reserveLinesForSupplier.length > 0) {
+        smsForSupplier += `\n\n📦 Además, como hoy sobra flor y mañana (${engineResult.tomorrowDayName}) tenemos pedido fijo, por favor ayúdenos GUARDANDO para mañana:\n${reserveLinesForSupplier.join('\n')}`;
+      }
+
       if (missingColors.length > 0) {
         const extraMissingText = missingColors
           .map((m) => `- ${m.label}: faltan ${m.missingBunches} bonches`)
@@ -1988,13 +2031,21 @@ export default function FlorCoordDesktopApp() {
   // ============================================================================
   const handleToggleTodayCustomer = async (customerId: string) => {
     let targetCustomer: CustomerRecord | null = null;
+    const pauseTag = `[NO_HOY:${operationDate}]`;
     const nextCustomers = customers.map((c) => {
       if (c.id !== customerId) return c;
-      const nextToday = !c.is_today_order;
+      const currentlyActiveToday = isCustomerShippingToday(c, operationDate);
+      const nextToday = !currentlyActiveToday;
+      const cleanedNotes = (c.packing_notes || '').replace(pauseTag, '').replace(/\s*\|\s*$/, '').trim();
       targetCustomer = {
         ...c,
         is_today_order: nextToday,
         order_status: nextToday ? 'HOY' : 'PROGRAMADO',
+        packing_notes: nextToday
+          ? cleanedNotes
+          : c.is_fixed_order
+          ? `${cleanedNotes ? `${cleanedNotes} | ` : ''}${pauseTag}`
+          : cleanedNotes,
         updated_at: new Date().toISOString(),
       };
       return targetCustomer;
@@ -2014,6 +2065,52 @@ export default function FlorCoordDesktopApp() {
         upsertCustomerInSupabase(targetCustomer, authUserId),
         saveCoordinationSnapshotInSupabase(nextCoord, operationDate, authUserId),
       ]);
+    }
+  };
+
+  const handleToggleCustomerFixed = async (customerId: string) => {
+    const todayDay = getWeekdayNameForDate(operationDate);
+    let targetCustomer: CustomerRecord | null = null;
+    const nextCustomers = customers.map((c) => {
+      if (c.id !== customerId) return c;
+      const nextFixed = !c.is_fixed_order;
+      const nextDays = nextFixed
+        ? c.fixed_days && c.fixed_days.length > 0
+          ? c.fixed_days
+          : [todayDay]
+        : c.fixed_days;
+      targetCustomer = {
+        ...c,
+        is_fixed_order: nextFixed,
+        fixed_days: nextDays,
+        updated_at: new Date().toISOString(),
+      };
+      return targetCustomer;
+    });
+    setCustomers(nextCustomers);
+    if (isAuthenticatedFinca && targetCustomer) {
+      await upsertCustomerInSupabase(targetCustomer, authUserId);
+    }
+  };
+
+  const handleToggleCustomerFixedDay = async (customerId: string, day: string) => {
+    let targetCustomer: CustomerRecord | null = null;
+    const nextCustomers = customers.map((c) => {
+      if (c.id !== customerId) return c;
+      const currentDays = Array.isArray(c.fixed_days) ? c.fixed_days : [];
+      const exists = currentDays.includes(day);
+      const nextDays = exists ? currentDays.filter((d) => d !== day) : [...currentDays, day];
+      targetCustomer = {
+        ...c,
+        is_fixed_order: nextDays.length > 0,
+        fixed_days: nextDays,
+        updated_at: new Date().toISOString(),
+      };
+      return targetCustomer;
+    });
+    setCustomers(nextCustomers);
+    if (isAuthenticatedFinca && targetCustomer) {
+      await upsertCustomerInSupabase(targetCustomer, authUserId);
     }
   };
 
@@ -2964,11 +3061,19 @@ export default function FlorCoordDesktopApp() {
                             ? (totalCustomerBunches / cust.bunches_per_box).toFixed(1)
                             : '0.0';
 
+                        const shipsToday = isCustomerShippingToday(cust, operationDate);
+                        const todayDay = getWeekdayNameForDate(operationDate);
+                        const isAutoFixedToday =
+                          shipsToday &&
+                          !cust.is_today_order &&
+                          cust.is_fixed_order &&
+                          cust.fixed_days.includes(todayDay);
+
                         return (
                           <tr
                             key={cust.id}
                             className={
-                              cust.is_today_order
+                              shipsToday
                                 ? 'bg-[#FAF9F6] hover:bg-[#F1F5F9]'
                                 : 'bg-[#F8FAFC] opacity-75 hover:opacity-100'
                             }
@@ -2996,19 +3101,72 @@ export default function FlorCoordDesktopApp() {
                                     : 'Usar IA'}
                                 </button>
                               </div>
+                              {/* Configuración de Pedido Fijo semanal (ej. todos los Lunes) */}
+                              <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => void handleToggleCustomerFixed(cust.id)}
+                                  title="Activar/desactivar pedido fijo semanal para este cliente"
+                                  className={`text-[10px] px-1.5 py-0.5 rounded font-extrabold cursor-pointer border ${
+                                    cust.is_fixed_order
+                                      ? 'bg-indigo-600 text-white border-indigo-700'
+                                      : 'bg-white text-slate-500 border-slate-300 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  {cust.is_fixed_order ? 'FIJO' : '+ Fijo'}
+                                </button>
+                                {cust.is_fixed_order &&
+                                  (
+                                    [
+                                      ['LUNES', 'L'],
+                                      ['MARTES', 'M'],
+                                      ['MIERCOLES', 'X'],
+                                      ['JUEVES', 'J'],
+                                      ['VIERNES', 'V'],
+                                      ['SABADO', 'S'],
+                                      ['DOMINGO', 'D'],
+                                    ] as const
+                                  ).map(([dayKey, shortLabel]) => {
+                                    const activeDay = cust.fixed_days?.includes(dayKey);
+                                    return (
+                                      <button
+                                        key={dayKey}
+                                        type="button"
+                                        onClick={() =>
+                                          void handleToggleCustomerFixedDay(cust.id, dayKey)
+                                        }
+                                        title={`Pedido fijo todos los ${dayKey}`}
+                                        className={`w-5 h-5 rounded text-[10px] font-bold cursor-pointer transition-colors ${
+                                          activeDay
+                                            ? 'bg-indigo-100 text-indigo-800 border border-indigo-400'
+                                            : 'bg-slate-100 text-slate-400 hover:bg-slate-200'
+                                        }`}
+                                      >
+                                        {shortLabel}
+                                      </button>
+                                    );
+                                  })}
+                              </div>
                             </td>
 
                             <td className="p-2.5 text-center">
                               <button
                                 type="button"
                                 onClick={() => void handleToggleTodayCustomer(cust.id)}
+                                title={
+                                  isAutoFixedToday
+                                    ? `Activo automáticamente por pedido fijo de ${todayDay} (clic para pausar hoy)`
+                                    : 'Activar o pausar despacho para hoy'
+                                }
                                 className={`px-3 py-1 rounded-full text-xs font-bold cursor-pointer transition-colors ${
-                                  cust.is_today_order
+                                  isAutoFixedToday
+                                    ? 'bg-indigo-600 text-white'
+                                    : shipsToday
                                     ? 'bg-[#15803D] text-white'
                                     : 'bg-[#E2E8F0] text-[#475569]'
                                 }`}
                               >
-                                {cust.is_today_order ? 'HOY' : 'PROG.'}
+                                {isAutoFixedToday ? 'FIJO HOY' : shipsToday ? 'HOY' : 'PROG.'}
                               </button>
                             </td>
 
@@ -3424,6 +3582,43 @@ export default function FlorCoordDesktopApp() {
                 <span>{isSavingDb ? 'COORDINANDO...' : 'COORDINAR AHORA'}</span>
               </button>
             </div>
+
+            {/* BANNER: FLOR SOBRANTE DE HOY PARA GUARDAR PARA PEDIDOS FIJOS DE MAÑANA */}
+            {engineResult.tomorrowFixedReserves.length > 0 && (
+              <div className="office-card p-3.5 border-2 border-indigo-400 bg-indigo-50/70">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                  <div>
+                    <h3 className="text-sm font-extrabold text-indigo-950">
+                      📦 Sobrante de HOY para GUARDAR para MAÑANA ({engineResult.tomorrowDayName}) — Pedidos Fijos
+                    </h3>
+                    <p className="text-xs text-indigo-800">
+                      Estos colores sobran hoy y hay clientes con pedido fijo mañana que los necesitan. Ya se incluyó la instrucción de guardar en los SMS de los proveedores.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {engineResult.tomorrowFixedReserves.map((r) => (
+                    <div
+                      key={r.color}
+                      style={{
+                        backgroundColor: r.softBg,
+                        color: r.textColor,
+                        borderColor: r.borderColor,
+                      }}
+                      className="px-3 py-1.5 rounded-lg border text-xs font-bold shadow-xs"
+                    >
+                      <span>
+                        {r.label}: Guardar <strong>{r.reserveBunches} bch</strong>
+                      </span>
+                      <span className="ml-1.5 font-normal opacity-80">
+                        (sobran {r.surplusTodayBunches} hoy · mañana piden {r.tomorrowDemandBunches} bch:{' '}
+                        {r.tomorrowCustomers.join(', ')})
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* ================================================================= */}
             {/* SECCIÓN 1: PEDIDOS DE LOS CLIENTES Y QUIÉN TRAE LA FLOR           */}
