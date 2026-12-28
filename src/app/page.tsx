@@ -2185,7 +2185,9 @@ export default function FlorCoordDesktopApp() {
         ([colorLabel, bch]) => `- ${colorLabel}: ${bch} bonches`
       );
 
-      let smsForSupplier = `${greetingByHour}, ${fincaSaludo} les saluda, para el día de hoy nos ayuda con:\n${linesToBring.join('\n')}`;
+      const opDateFormatted = operationDate.split('-').reverse().join('/');
+      const opDayLabel = getWeekdayNameForDate(operationDate);
+      let smsForSupplier = `${greetingByHour}, ${fincaSaludo} les saluda, para el día de hoy (${opDayLabel} ${opDateFormatted}) nos ayuda con:\n${linesToBring.join('\n')}`;
 
       // Si a este proveedor le sobran bonches de algún color que un cliente FIJO necesita mañana, pedirle que los guarde
       const reserveLinesForSupplier: string[] = [];
@@ -2791,14 +2793,29 @@ export default function FlorCoordDesktopApp() {
       {/* BARRA SUPERIOR ULTRA-COMPACTA (OCULTA AL IMPRIMIR INFORMES A4) */}
       <header className="no-print sticky top-0 z-30 bg-[#FAF9F6] border-b border-[#D5DCE6] px-4 py-2 shadow-xs">
         <div className="max-w-[1800px] mx-auto flex flex-wrap items-center justify-between gap-2">
-          {/* Nombre de la Finca + Navegación en línea */}
-          <div className="flex items-center gap-2.5">
+          {/* Nombre de la Finca + Fecha operativa visible */}
+          <div className="flex flex-wrap items-center gap-2.5">
             <div className="w-8 h-8 rounded-lg bg-[#2563EB] flex items-center justify-center text-white font-bold text-sm shadow-xs">
               FC
             </div>
             <h1 className="text-base font-extrabold tracking-tight text-[#1E293B]">
               {company.companyName}
             </h1>
+            <div
+              title="Día y fecha de la coordinación actual (cambia automáticamente cada día a las 05:00 AM)"
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-[#CBD5E1] text-xs font-bold text-[#1E293B]"
+            >
+              <Calendar className="w-3.5 h-3.5 text-[#2563EB] shrink-0" />
+              <span className="text-[#2563EB]">{getWeekdayNameForDate(operationDate)}</span>
+              <input
+                type="date"
+                value={operationDate}
+                onChange={(e) => {
+                  if (e.target.value) setOperationDate(e.target.value);
+                }}
+                className="bg-transparent border-0 p-0 text-xs font-bold text-[#1E293B] focus:outline-none cursor-pointer"
+              />
+            </div>
           </div>
 
           {/* Controles esenciales: Avisos Chat Principal + Salir */}
