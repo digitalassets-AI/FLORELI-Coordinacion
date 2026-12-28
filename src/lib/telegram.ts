@@ -192,3 +192,18 @@ export async function sendOwnerReportNow(): Promise<{ sent: number }> {
   if (parsed?.error) throw new Error(parsed.error);
   return { sent: parsed?.sent ?? 0 };
 }
+
+export async function triggerMissingFlowersFollowup(): Promise<{ sent: number; message: string }> {
+  const code = getStoredCode();
+  if (!code) throw new Error('Activa tu licencia primero.');
+  const { data, error } = await supabase.functions.invoke('telegram-auto-followup', {
+    body: { code, deviceId: getDeviceId() },
+  });
+  if (error) throw new Error(error.message);
+  const parsed = data as { sent?: number; message?: string; error?: string };
+  if (parsed?.error) throw new Error(parsed.error);
+  return {
+    sent: parsed?.sent ?? 0,
+    message: parsed?.message ?? `Solicitud enviada a ${parsed?.sent ?? 0} proveedor(es).`,
+  };
+}

@@ -55,6 +55,7 @@ import {
   fetchTelegramInbox,
   sendTelegramMessage,
   syncCoordinationSnapshot,
+  triggerMissingFlowersFollowup,
   updateTelegramMessageStatus,
   type TelegramLinkRow,
   type TelegramMessageRow,
@@ -250,6 +251,7 @@ export default function FlorCoordDesktopApp() {
   const [bossModalTab, setBossModalTab] = useState<'AVISOS' | 'CONFIRMACIONES' | 'TODOS'>('AVISOS');
   const [seenBossMsgIds, setSeenBossMsgIds] = useState<string[]>([]);
   const [loadingBossMsgs, setLoadingBossMsgs] = useState<boolean>(false);
+  const [sendingFollowupTg, setSendingFollowupTg] = useState<boolean>(false);
 
   const seenBossStorageKey = `florcoord_seen_boss_tg_${authUserId}`;
 
@@ -3634,15 +3636,46 @@ export default function FlorCoordDesktopApp() {
                 )}
               </div>
 
-              <button
-                type="button"
-                onClick={() => void handleExecuteCoordinationNow()}
-                disabled={isSavingDb}
-                className="px-6 py-2 rounded-xl bg-[#15803D] hover:bg-[#166534] text-white text-sm font-extrabold flex items-center gap-2 shadow-sm border border-[#166534] cursor-pointer active:scale-95"
-              >
-                <Sparkles className="w-4 h-4" />
-                <span>{isSavingDb ? 'COORDINANDO...' : 'COORDINAR AHORA'}</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                {coordinationWhatsAppData.missingColors.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={sendingFollowupTg}
+                    onClick={async () => {
+                      setSendingFollowupTg(true);
+                      try {
+                        const res = await triggerMissingFlowersFollowup();
+                        notify(res.message, res.sent > 0 ? 'success' : 'warning');
+                      } catch (err) {
+                        notify(
+                          err instanceof Error ? err.message : 'No se pudo enviar seguimiento por Telegram.',
+                          'warning'
+                        );
+                      } finally {
+                        setSendingFollowupTg(false);
+                      }
+                    }}
+                    title="Envía por Telegram los colores faltantes a TODOS los demás proveedores disponibles"
+                    className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-xs font-extrabold flex items-center gap-1.5 shadow-sm cursor-pointer"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>
+                      {sendingFollowupTg
+                        ? 'Pidiendo a proveedores...'
+                        : 'Pedir faltantes a demás proveedores (Telegram)'}
+                    </span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void handleExecuteCoordinationNow()}
+                  disabled={isSavingDb}
+                  className="px-6 py-2 rounded-xl bg-[#15803D] hover:bg-[#166534] text-white text-sm font-extrabold flex items-center gap-2 shadow-sm border border-[#166534] cursor-pointer active:scale-95"
+                >
+                  <Sparkles className="w-4 h-4" />
+                  <span>{isSavingDb ? 'COORDINANDO...' : 'COORDINAR AHORA'}</span>
+                </button>
+              </div>
             </div>
 
             {/* BANNER: FLOR SOBRANTE DE HOY PARA GUARDAR PARA PEDIDOS FIJOS DE MAÑANA */}

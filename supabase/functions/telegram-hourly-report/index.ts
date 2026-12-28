@@ -109,20 +109,27 @@ Deno.serve(async (req) => {
       });
     }
 
-    // Modo automático horario: revisar todas las empresas activas
+    // Modo automático horario: solo horario laboral Ecuador (06:00 a 18:00) y fecha de HOY
+    const ecNow = new Date(Date.now() - 5 * 3600 * 1000);
+    const ecHour = ecNow.getUTCHours();
+    const todayEcuador = ecNow.toISOString().slice(0, 10);
+    if (ecHour < 6 || ecHour > 18) {
+      return new Response(JSON.stringify({ ok: true, sent: 0, skipped: 'Fuera de horario diurno Ecuador' }), {
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+
     const cutoff = Date.now() - 55 * 60 * 1000;
     const { data: snaps } = await supabase
       .from('coordination_snapshots')
-      .select('license_id, summary_text, last_hourly_sent_at, updated_at')
-      .eq('auto_hourly_enabled', true);
+      .select('license_id, operation_date, summary_text, last_hourly_sent_at, updated_at')
+      .eq('auto_hourly_enabled', true)
+      .eq('operation_date', todayEcuador);
 
     let totalSent = 0;
     for (const s of snaps ?? []) {
       if (!s.summary_text) continue;
       const last = s.last_hourly_sent_at ? new Date(s.last_hourly_sent_at).getTime() : 0;
-      const updated = s.updated_at ? new Date(s.updated_at).getTime() : 0;
-      // Enviar solo si fue actualizado en las últimas 18 horas y no se envió en la última hora
-      if (Date.now() - updated > 18 * 3600 * 1000) continue;
       if (last > cutoff) continue;
       totalSent += await sendToOwners(s.license_id as string, s.summary_text as string);
     }
