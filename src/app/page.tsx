@@ -1088,16 +1088,25 @@ export default function FlorCoordDesktopApp() {
       };
 
       const findClosestIndex = <T extends { name: string }>(list: T[], targetNorm: string): number => {
+        const targetWords = targetNorm.split(' ').filter(Boolean);
         let bestIdx = -1;
         let bestScore = 0;
         list.forEach((item, i) => {
-          const score = similarity(norm(item.name), targetNorm);
+          const itemNorm = norm(item.name);
+          const itemWords = itemNorm.split(' ').filter(Boolean);
+          // Nunca fusionar dos personas distintas que solo comparten apellido (ej. "MARCO UNAUCHO" vs "MIRIAN UNAUCHO")
+          if (targetWords.length >= 2 && itemWords.length >= 2) {
+            const firstWordSim = similarity(itemWords[0], targetWords[0]);
+            if (firstWordSim < 0.65) return;
+          }
+          const score = similarity(itemNorm, targetNorm);
           if (score > bestScore) {
             bestScore = score;
             bestIdx = i;
           }
         });
-        return bestScore >= 0.65 ? bestIdx : -1;
+        const minThreshold = targetWords.length >= 2 ? 0.78 : 0.72;
+        return bestScore >= minThreshold ? bestIdx : -1;
       };
 
       const items = msg.parsed_json?.items ?? [];

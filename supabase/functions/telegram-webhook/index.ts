@@ -313,11 +313,11 @@ async function parseWithGemini(params: {
   }
 
   const roleHint = isOwner
-    ? `Este mensaje viene del CHAT PRINCIPAL (CONTROLADOR / JEFE AUTORIZADO). Elige el "kind" exacto:
-- Si pide crear/añadir un nuevo proveedor (ej. "añade este proveedor Finca San Juan", "agrega proveedor señora María") -> "AGREGAR_PROVEEDOR" (partyName = nombre del proveedor).
-- Si pide crear/añadir un nuevo cliente (ej. "añade este cliente Jet Fresh", "agrega cliente Flora Export") -> "AGREGAR_CLIENTE" (partyName = nombre del cliente).
-- Si pide añadir flor ADICIONAL o EXTRA de un proveedor / señora (ej. "añade adicional de la señora María 20 blancos, 12 amarillos", "añade extra 10 bl de don Carlos", "ponle adicional a Finca X 15 morados") -> "AGREGAR_EXTRA_PROVEEDOR" (partyName = nombre del proveedor/señora, items = TODAS las flores adicionales).
-- Si da una INSTRUCCIÓN ESPECIAL o AVISO diferente a un pedido normal (ej. "de hoy no coordinen esto", "hoy no sale tal cliente, ponerlo para mañana", "cancela el pedido de X", "avisen a la señora María que...", "prioricen X", "cambien la medida de...") -> "INSTRUCCION_JEFE":
+    ? `Este mensaje viene del CHAT PRINCIPAL (CONTROLADOR / JEFE AUTORIZADO con CONTROL TOTAL sobre la finca, clientes y proveedores, incluso para registrar flor de proveedores que no escribieron por Telegram). Elige el "kind" exacto y EXTRAE SIEMPRE TODAS LAS FLORES EN "items" si menciona cantidades:
+- Si pide crear/añadir un nuevo proveedor (ej. "añade este proveedor Marco Unaucho", "agrega nuevo proveedor Marco Unaucho y trae 8 amarillos") -> "AGREGAR_PROVEEDOR" (partyName = nombre EXACTO del proveedor; si también menciona flores/cantidades, INCLÚYELAS TODAS en "items").
+- Si pide registrar flor o adicional de un proveedor (ej. "agrega del proveedor Marco Unaucho 8 amarillos", "añade adicional de la señora María 20 blancos, 12 amarillos", "el proveedor Carlos me confirmó 15 morados", "añade extra 10 bl de don Carlos") -> "AGREGAR_EXTRA_PROVEEDOR" (partyName = nombre EXACTO del proveedor, items = TODAS las flores).
+- Si pide crear/añadir un nuevo cliente (ej. "añade este cliente Jet Fresh", "agrega cliente Flora Export con 20 blancos") -> "AGREGAR_CLIENTE" (partyName = nombre EXACTO del cliente; si menciona flores, inclúyelas en "items").
+- Si da una INSTRUCCIÓN ESPECIAL o AVISO diferente a un pedido/oferta (ej. "de hoy no coordinen esto", "hoy no sale tal cliente, ponerlo para mañana", "cancela el pedido de X", "avisen a la señora María que...", "prioricen X") -> "INSTRUCCION_JEFE":
   * Si dice que un cliente NO SALE HOY o pasa PARA MAÑANA -> bossAction = "MOVER_MANANA", partyName = nombre exacto del cliente, targetDate = "${tomorrow}".
   * Si dice "hoy no coordinen..." / "no despachen..." / "cancela..." -> bossAction = "NO_COORDINAR".
   * Cualquier otra instrucción, nota o aviso del jefe -> bossAction = "AVISO".
@@ -343,7 +343,7 @@ async function parseWithGemini(params: {
   const prompt = `Eres el asistente de Floreli Coordinación (software florícola de Ecuador).
 Fecha de HOY: ${today}. Fecha de MAÑANA: ${tomorrow}.
 ${roleHint}
-${knownBlock ? `\nCatálogo actual de esta finca:\n${knownBlock}\n- REGLA DE NOMBRES: Si el audio o texto pronuncia o escribe mal un nombre (ej. "Blon Garden" -> "BLOOM GARDEN", "Yefresh" -> "JET FRESH"), busca el nombre más parecido en el catálogo actual y pon EXACTAMENTE ese nombre en "partyName". Solo devuelve un nombre nuevo si NO se parece a ninguno o si pide explícitamente agregar uno nuevo.` : ''}
+${knownBlock ? `\nCatálogo actual de esta finca:\n${knownBlock}\n- REGLA DE NOMBRES: Si el audio o texto pronuncia o escribe mal un nombre (ej. "Blon Garden" -> "BLOOM GARDEN", "Yefresh" -> "JET FRESH"), usa el nombre del catálogo. PERO NUNCA cambies un nombre por otro si el PRIMER NOMBRE es diferente aunque tengan el mismo apellido (ej. "Marco Unaucho" y "Mirian Unaucho" son personas DISTINTAS: mantén "MARCO UNAUCHO"). Si pide agregar uno nuevo, usa siempre el nombre nuevo exacto.` : ''}
 
 Reglas:
 - Si recibes un AUDIO, primero transcríbelo fielmente en español en el campo "transcript" y analiza ese contenido.
@@ -869,7 +869,10 @@ Deno.serve(async (req) => {
     } else if (parsed.kind === 'AGREGAR_CLIENTE') {
       replyText = `${voicePrefix}✅ Orden recibida: agregar cliente "${parsed.partyName}" (si ya existe, no se duplicará).`;
     } else if (parsed.kind === 'AGREGAR_PROVEEDOR') {
-      replyText = `${voicePrefix}✅ Orden recibida: agregar proveedor "${parsed.partyName}" (si ya existe, no se duplicará).`;
+      replyText =
+        parsed.items.length > 0
+          ? `${voicePrefix}✅ Proveedor "${parsed.partyName}" y su flor registrados${dateNote}:${itemsPreview}`
+          : `${voicePrefix}✅ Orden recibida: agregar proveedor "${parsed.partyName}" (si ya existe, no se duplicará).`;
     } else if (parsed.kind === 'AGREGAR_EXTRA_PROVEEDOR') {
       replyText = `${voicePrefix}✅ Adicional registrado para "${parsed.partyName}"${dateNote}:${itemsPreview}`;
     } else if (parsed.kind === 'INSTRUCCION_JEFE') {
