@@ -4878,10 +4878,34 @@ export default function FlorCoordDesktopApp() {
             onUpdateCompany={setCompany}
             realtimeStatus={lastSyncTime}
             onSyncToSupabaseCloud={async () => {
+              if (getStoredCode()) {
+                setIsSavingDb(true);
+                try {
+                  await saveLicenseWorkspaceToCloud({
+                    company,
+                    customers,
+                    suppliers,
+                    lots,
+                    verifications,
+                    specialPeriods,
+                    boxPresets,
+                  });
+                  setLastSyncTime(`Sincronizado en la nube (${new Date().toLocaleTimeString('es-EC')})`);
+                  notify('✅ Datos sincronizados correctamente en la nube con tu licencia activa.', 'success');
+                } catch (err) {
+                  notify(
+                    err instanceof Error ? err.message : 'No se pudo sincronizar con la nube.',
+                    'warning'
+                  );
+                } finally {
+                  setIsSavingDb(false);
+                }
+                return;
+              }
               if (!isAuthenticatedFinca) {
                 setShowAuthModal(true);
                 notify(
-                  'Inicia sesión o registra tu Finca para sincronizar tus proveedores y clientes en Supabase Cloud.',
+                  'Activa tu código de licencia para sincronizar en la nube.',
                   'info'
                 );
                 return;
