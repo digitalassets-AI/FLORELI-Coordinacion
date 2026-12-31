@@ -367,7 +367,7 @@ Reglas:
 - Conversiones a BONCHES ("bunches" siempre en bonches totales):
   * 1 HB / media caja / tabaco = 18 bonches
   * 1 QB / cuarto = 12 bonches
-  * 1 octavo = 8 bonches
+  * 1 EB / octavo = 8 bonches (IMPORTANTE: "eb" siempre vale 8 bonches, NUNCA 18)
   * Si no especifica tipo de caja (ej. "60 blancos", "10 bl"), toma el número directo en BONCHES.
 - Medidas válidas en cm: 60, 65 o 70 (si no dice, usa 70).
 
@@ -432,7 +432,28 @@ Solo devuelve el JSON, sin texto extra.${rawText ? `\nMensaje de texto:\n"""${ra
         });
 
         if (res.ok) {
-          data = (await res.json()) as Record<string, unknown>;
+          const candidateJson = (await res.json()) as Record<string, unknown>;
+          const candText =
+            (
+              candidateJson as {
+                candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+              }
+            ).candidates?.[0]?.content?.parts?.[0]?.text ?? '{}';
+          let candParsed: Partial<ParsedMessage> = {};
+          try {
+            candParsed = JSON.parse(candText) as Partial<ParsedMessage>;
+          } catch {
+            candParsed = {};
+          }
+          const emptyAudioResult =
+            Boolean(audio) &&
+            !String(candParsed.transcript || '').trim() &&
+            (!Array.isArray(candParsed.items) || candParsed.items.length === 0);
+          if (emptyAudioResult && model !== modelsToTry[modelsToTry.length - 1]) {
+            lastError = `${model} devolvió audio vacío, reintentando con otro modelo`;
+            continue;
+          }
+          data = candidateJson;
           usedModel = model;
           break;
         }
@@ -888,7 +909,10 @@ Deno.serve(async (req) => {
           ? `${voicePrefix}✅ ¡Excelente ${contactName}! Confirmado que nos ayudas${dateNote}:${itemsPreview}`
           : `${voicePrefix}✅ ¡Gracias ${contactName}! Confirmación recibida de que nos ayudas con la flor. Ya avisamos al coordinador.`;
     } else if (!isOwner && parsed.kind === 'OTRO') {
-      replyText = `${voicePrefix}🌷 Hola ${contactName}, por este canal solo recibimos tu oferta de flor (ej. "20 blancos, 15 morados") o tu confirmación si nos ayudas con flor extra / para mañana.`;
+      replyText =
+        audio && !parsed.transcript
+          ? `${voicePrefix}⚠️ Hola ${contactName}, no pude escuchar bien tu nota de voz. Por favor vuelve a enviarla hablando un poco más claro o escríbenos en texto (ej. "20 blancos, 15 morados").`
+          : `${voicePrefix}🌷 Hola ${contactName}, por este canal solo recibimos tu oferta de flor (ej. "20 blancos, 15 morados") o tu confirmación si nos ayudas con flor extra / para mañana.`;
     } else if (parsed.kind === 'PEDIDO_CLIENTE') {
       replyText = `${voicePrefix}✅ Pedido recibido${dateNote} (${parsed.partyName}): ${parsed.summary}${itemsPreview}`;
     } else {
