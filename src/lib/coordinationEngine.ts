@@ -419,15 +419,99 @@ export function runCoordinationEngine(params: {
 
     let assignedForColor = 0;
 
+    // =========================================================================
+    // REPARTO JUSTO ENTRE PROVEEDORES (FIJO PRIMERO + POCO A POCO A TODOS):
+    // 1) Nivel 1: Proveedores FIJO tienen preferencia total. Si sobra flor entre
+    //    varios FIJO del mismo color, se saca proporcionalmente a todos ellos.
+    // 2) Nivel 2: Con lo que falte cubrir, se reparte proporcionalmente ("poco a poco")
+    //    entre todos los proveedores NO_FIJO de ese color para sacarle flor a todos.
+    // =========================================================================
+    const distributeProportionalToBuckets = (
+      buckets: SupplyBucket[],
+      amountToTake: number
+    ): Map<SupplyBucket, number> => {
+      const result = new Map<SupplyBucket, number>();
+      const totalAvail = buckets.reduce((acc, b) => acc + b.initialBunches, 0);
+      if (amountToTake <= 0 || totalAvail <= 0) {
+        for (const b of buckets) result.set(b, 0);
+        return result;
+      }
+      if (amountToTake >= totalAvail) {
+        for (const b of buckets) result.set(b, b.initialBunches);
+        return result;
+      }
+      const shares = buckets.map((b, idx) => {
+        const exact = (b.initialBunches / totalAvail) * amountToTake;
+        const floored = Math.floor(exact);
+        return {
+          bucket: b,
+          floored,
+          remainder: exact - floored,
+          idx,
+        };
+      });
+      let leftover = Number(
+        (amountToTake - shares.reduce((acc, s) => acc + s.floored, 0)).toFixed(2)
+      );
+      const byRem = [...shares].sort((a, b) => {
+        if (Math.abs(b.remainder - a.remainder) > 0.0001) return b.remainder - a.remainder;
+        return a.idx - b.idx;
+      });
+      for (const s of byRem) {
+        if (leftover <= 0) break;
+        const room = Number((s.bucket.initialBunches - s.floored).toFixed(2));
+        if (room > 0) {
+          const step = Math.min(1, leftover, room);
+          s.floored = Number((s.floored + step).toFixed(2));
+          leftover = Number((leftover - step).toFixed(2));
+        }
+      }
+      if (leftover > 0) {
+        for (const s of shares) {
+          if (leftover <= 0) break;
+          const room = Number((s.bucket.initialBunches - s.floored).toFixed(2));
+          if (room > 0) {
+            const add = Math.min(leftover, room);
+            s.floored = Number((s.floored + add).toFixed(2));
+            leftover = Number((leftover - add).toFixed(2));
+          }
+        }
+      }
+      for (const s of shares) {
+        result.set(s.bucket, s.floored);
+      }
+      return result;
+    };
+
+    const totalToAssignForColor = Number(
+      Array.from(targetBunchesByCustomer.values())
+        .reduce((acc, v) => acc + v, 0)
+        .toFixed(2)
+    );
+    const fijoBuckets = colorSupplyBuckets.filter((b) => b.supplierType === 'FIJO');
+    const noFijoBuckets = colorSupplyBuckets.filter((b) => b.supplierType === 'NO_FIJO');
+
+    const fijoTake = Number(Math.min(totalToAssignForColor, supplyFijoBunches).toFixed(2));
+    const noFijoTake = Number(
+      Math.max(0, Math.min(totalToAssignForColor - fijoTake, supplyNoFijoBunches)).toFixed(2)
+    );
+
+    const fijoQuotas = distributeProportionalToBuckets(fijoBuckets, fijoTake);
+    const noFijoQuotas = distributeProportionalToBuckets(noFijoBuckets, noFijoTake);
+
+    for (const b of fijoBuckets) {
+      b.availableBunches = fijoQuotas.get(b) ?? 0;
+    }
+    for (const b of noFijoBuckets) {
+      b.availableBunches = noFijoQuotas.get(b) ?? 0;
+    }
+
     for (const item of customerDemands) {
       const targetBunches = targetBunchesByCustomer.get(item.customer.id) ?? 0;
       let remainingNeeded = targetBunches;
       let actualAssignedToCustomer = 0;
 
-      // Ordenar los buckets disponibles priorizando:
-      // 1) Proveedor FIJO antes que NO_FIJO
-      // 2) La medida preferida del cliente (60, 65 o 70 cm) primero
-      // 3) Medida mayor (70 -> 65 -> 60)
+      // Ordenar los buckets con su cupo justo priorizando FIJO y medida preferida
       const prefMeasure = item.customer.preferred_measure === '80' ? '70' : item.customer.preferred_measure;
       const orderedBucketsForCustomer = [...colorSupplyBuckets].sort((a, b) => {
         if (a.supplierType !== b.supplierType) {
