@@ -390,19 +390,20 @@ Solo devuelve el JSON, sin texto extra.${rawText ? `\nMensaje de texto:\n"""${ra
     parts.push({ inlineData: { mimeType: audio.mimeType, data: audio.b64 } });
   }
 
-  // Para AUDIO priorizar modelos Flash completos (mejor transcripción en español);
-  // para TEXTO priorizar gemini-3.5-flash-lite (más rápido y disponible).
+  // Usar únicamente modelos Gemini 3.5 activos (los 2.5 devolvían HTTP 404 por retiro)
   const modelsToTry = Array.from(
     new Set(
       (audio
-        ? ['gemini-2.5-flash', GEMINI_MODEL, 'gemini-3.5-flash-lite', 'gemini-2.5-flash-lite']
-        : ['gemini-3.5-flash-lite', 'gemini-2.5-flash-lite', GEMINI_MODEL, 'gemini-2.5-flash']
+        ? [GEMINI_MODEL, 'gemini-3.5-flash', 'gemini-3.5-flash-lite']
+        : ['gemini-3.5-flash-lite', GEMINI_MODEL, 'gemini-3.5-flash']
       ).filter(Boolean)
     )
   );
   const timeoutMs = audio ? 14000 : 8000;
 
   let data: Record<string, unknown> | null = null;
+  let fallbackData: Record<string, unknown> | null = null;
+  let fallbackModel = GEMINI_MODEL;
   let usedModel = GEMINI_MODEL;
   let lastError = '';
 
@@ -417,9 +418,6 @@ Solo devuelve el JSON, sin texto extra.${rawText ? `\nMensaje de texto:\n"""${ra
         responseMimeType: 'application/json',
         temperature: 0.1,
       };
-      if (model.startsWith('gemini-2.5')) {
-        genConfig.thinkingConfig = { thinkingBudget: 0 };
-      }
       try {
         const res = await fetch(url, {
           method: 'POST',
@@ -449,8 +447,9 @@ Solo devuelve el JSON, sin texto extra.${rawText ? `\nMensaje de texto:\n"""${ra
             Boolean(audio) &&
             !String(candParsed.transcript || '').trim() &&
             (!Array.isArray(candParsed.items) || candParsed.items.length === 0);
-          if (emptyAudioResult && model !== modelsToTry[modelsToTry.length - 1]) {
-            lastError = `${model} devolvió audio vacío, reintentando con otro modelo`;
+          if (emptyAudioResult) {
+            fallbackData = candidateJson;
+            fallbackModel = model;
             continue;
           }
           data = candidateJson;
@@ -469,6 +468,11 @@ Solo devuelve el JSON, sin texto extra.${rawText ? `\nMensaje de texto:\n"""${ra
         continue;
       }
     }
+  }
+
+  if (!data && fallbackData) {
+    data = fallbackData;
+    usedModel = fallbackModel;
   }
 
   if (!data) {
